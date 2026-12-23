@@ -56,5 +56,5 @@ def set_language(language: str) -> None:
     _language = "en" if language == "en" else "ru"
 
 
-def tr(key: str, **values: object) -> str:
+def tr(key: str, /, **values: object) -> str:
     return _MESSAGES[key][_language == "en"].format(**values)

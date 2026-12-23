@@ -10,7 +10,7 @@ let cfg = {
   data: state === "empty" ? [] : ["C:\\projects\\weather\\images", "C:\\projects\\weather\\cities.json"],
   windowed: true,
   _env: {
-    version: "2.1.0", python: "312", scanning: false,
+    version: "2.1.1", python: "312", scanning: false,
     compilers: state === "nocc" ? [] : [gcc],
     out_dir: "C:\\projects\\weather\\dist",
   },

@@ -671,3 +671,30 @@ def test_repeat_embed_and_empty_folders(tmp_path):
     assert build(third.snapshot).unchanged
     (out / "assets" / "file.txt").unlink()
     assert not build(third.snapshot).unchanged
+
+
+def test_every_message_accepts_its_values():
+    import string
+
+    from pytopyx_gui.messages import _MESSAGES, tr
+
+    for name, texts in _MESSAGES.items():
+        for text in texts:
+            fields = {f for _, f, _, _ in string.Formatter().parse(text) if f}
+            assert tr(name, **{f: "x" for f in fields})
+
+
+def test_encryption_key_is_generated(monkeypatch):
+    from pytopyx_gui import app as gui
+
+    app = gui._AppState()
+    app.settings.set_list("sources", ["a.py"])
+    gui._handle(app, {"type": "set_field", "key": "pack_assets", "value": True})
+    gui._handle(app, {"type": "set_field", "key": "vpk_key", "value": "auto"})
+    assert len(app.settings.vpk_key) == 64
+
+    # A build without a key makes one as well.
+    monkeypatch.setattr(gui.BuildWorker, "start", lambda self: None)
+    app.settings.vpk_key = ""
+    gui._start_build(app)
+    assert len(app.settings.vpk_key) == 64
