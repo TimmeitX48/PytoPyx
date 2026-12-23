@@ -15,7 +15,7 @@ const TEXTS = {
   mode_pyx: ["Исходный код Cython (.pyx)", "Cython source (.pyx)"],
   exe_name: ["Имя исполняемого файла", "Executable name"],
   out: ["Выходной каталог", "Output folder"],
-  data: ["Ресурсы приложения", "Application resources"],
+  data: ["Ресурсы и код приложения", "Application resources and code"],
   console: ["Консоль", "Console"],
   language: ["Язык", "Language"],
 
@@ -76,6 +76,7 @@ const TEXTS = {
   missing: ["Не найдены пакеты: {names}", "Packages not found: {names}"],
   download: ["Загрузить из PyPI", "Download from PyPI"],
   skip_missing: ["Исключить и собрать", "Exclude and build"],
+  modules: ["Модули в исполняемом файле: {count}", "Modules in the executable: {count}"],
   log: ["Журнал сборки", "Build log"],
   file_app: ["приложение", "application"],
   file_installer: ["установщик", "installer"],

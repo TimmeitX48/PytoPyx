@@ -266,3 +266,43 @@ def test_exe_with_plain_assets_import(tmp_path):
     run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
     assert run.stdout.strip() == "hello payload", run.stderr
     assert sys.base_prefix.encode() not in exe.read_bytes()
+
+
+@pytest.mark.skipif(not _HAS_TOOLS, reason="need vpk.dll + DLLs under tooling/")
+def test_exe_reads_packed_files_as_usual(tmp_path):
+    pytest.importorskip("Cython")
+    from pytopyx.compilers import build_embed, find_compiler
+
+    if find_compiler() is None:
+        pytest.skip("no C compiler")
+    _write_frontend(tmp_path)
+    (tmp_path / "frontend" / "empty.txt").write_bytes(b"")
+    (tmp_path / "app.py").write_text(
+        "import os, sys\n"
+        "from pathlib import Path\n"
+        "here = os.path.dirname(os.path.abspath(sys.executable))\n"
+        "for base in (os.path.abspath(os.path.dirname(__file__)), here):\n"
+        "    d = os.path.join(base, 'frontend')\n"
+        "    f = os.path.join(d, 'sub', 'data.bin')\n"
+        "    assert sorted(os.listdir(d)) == ['empty.txt', 'main.txt', 'sub']\n"
+        "    assert os.path.isdir(d) and not os.path.isfile(d)\n"
+        "    assert os.path.isfile(f) and os.path.exists(f)\n"
+        "    assert os.stat(f).st_size == os.path.getsize(f) == 300\n"
+        "    with open(f, 'rb') as fh:\n"
+        "        fh.seek(299)\n"
+        "        assert fh.read() == bytes([2])\n"
+        "    p = Path(d)\n"
+        "    assert (p / 'main.txt').read_text(encoding='utf-8') == 'hello payload'\n"
+        "    assert (p / 'empty.txt').read_bytes() == bytes()\n"
+        "    assert not (p / 'none.txt').exists()\n"
+        "    save = os.path.join(base, 'save.txt')\n"
+        "    with open(save, 'w') as fh:\n"
+        "        fh.write('saved')\n"
+        "    assert open(os.path.join(here, 'save.txt')).read() == 'saved'\n"
+        "    os.remove(os.path.join(here, 'save.txt'))\n"
+        "print('ok')\n", encoding="utf-8")
+    exe = build_embed([tmp_path / "app.py"], out_dir=tmp_path / "dist",
+                      data=[tmp_path / "frontend"], pack_assets=True)
+    assert not (tmp_path / "dist" / "frontend").exists()
+    run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
+    assert run.stdout.strip() == "ok", run.stderr

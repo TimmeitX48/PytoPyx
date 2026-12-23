@@ -12,7 +12,8 @@ _ASSET_VROOT = "/_pytopyx"
 
 
 # Everything the generated module imports.
-_ASSETS_IMPORTS = ("ctypes", "hashlib", "io", "os", "pathlib", "sys", "tempfile")
+_ASSETS_IMPORTS = (
+    "builtins", "ctypes", "hashlib", "io", "os", "pathlib", "stat", "sys", "tempfile")
 
 
 def _assets_stub() -> Path:
@@ -27,6 +28,153 @@ def _assets_stub() -> Path:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
     return path
+
+
+_FILE_ACCESS = r'''
+
+# ------------------------------------------------------ ordinary file access
+# open(), os.stat(), os.listdir() and os.path.isfile/isdir/exists see the
+# packed files where the unpacked folders would be: next to the exe.  Files
+# opened by C libraries are not covered.
+
+_files = {}
+_dirs = {}
+
+
+def _load_index():
+    if not _PAK_STEMS:
+        return
+    dll, fns = _unvpk_fns()
+    cb = _ctypes.CFUNCTYPE(None, _ctypes.c_char_p, _ctypes.c_void_p)
+    f_list = _ctypes.cast(
+        _ctypes.windll.kernel32.GetProcAddress(
+            dll._handle, _ctypes.c_void_p(4)),
+        _ctypes.CFUNCTYPE(_ctypes.c_int32, _ctypes.c_uint64, cb,
+                          _ctypes.c_void_p))
+    key_buf, key_len = _key_buffer()
+    for stem in _PAK_STEMS:
+        pak = _os.path.join(_resources_dir(), stem, stem + '.pak')
+        handle = fns[1](pak.encode('utf-8'), key_buf, key_len, 0)
+        if handle == 0:
+            raise RuntimeError('cannot open %s' % pak)
+        try:
+            names = []
+
+            def _collect(name, _ctx):
+                names.append(name.decode('utf-8'))
+
+            f_list(handle, cb(_collect), None)
+            for name in names:
+                size = _ctypes.c_uint64(0)
+                if fns[3](handle, name.encode('utf-8'),
+                          _ctypes.byref(size)) != 0:
+                    continue
+                _files[name.lower()] = (stem, name, size.value)
+                while '/' in name:
+                    name, leaf = name.rsplit('/', 1)
+                    _dirs.setdefault(name.lower(), {})[leaf.lower()] = leaf
+        finally:
+            fns[5](handle)
+
+
+def patch_files():
+    import builtins
+    import stat
+
+    if _files:
+        return
+    _load_index()
+    exe_dir = _os.path.dirname(_os.path.abspath(_sys.executable))
+    root = _os.path.normcase(exe_dir) + _os.sep
+    vroot = _os.path.normcase(_VROOT)
+    real_open, real_stat, real_listdir = _io.open, _os.stat, _os.listdir
+    real_isfile, real_isdir = _os.path.isfile, _os.path.isdir
+    real_exists = _os.path.exists
+
+    def locate(path):
+        """(path on disk, name in the archives or None)"""
+        if not isinstance(path, (str, _os.PathLike)):
+            return path, None
+        text = _os.fspath(path)
+        if not isinstance(text, str) or not text:
+            return path, None
+        full = _os.path.abspath(text)
+        tail = _os.path.splitdrive(full)[1]
+        low = _os.path.normcase(tail)
+        if low == vroot or low.startswith(vroot + _os.sep):
+            path = full = exe_dir + tail[len(vroot):]
+        low = _os.path.normcase(full)
+        if low.startswith(root):
+            return path, low[len(root):].replace(_os.sep, '/').lower()
+        if not _os.path.isabs(text):
+            return path, _os.path.normpath(text).replace(_os.sep, '/').lower()
+        return path, None
+
+    def packed(path, table):
+        """Like locate(), but the name is None if a real file is there."""
+        path, name = locate(path)
+        if name not in table or real_exists(path):
+            name = None
+        return path, name
+
+    def open(file, mode='r', buffering=-1, encoding=None, errors=None,
+             newline=None, closefd=True, opener=None):
+        path, name = packed(file, _files)
+        if name is None or set(mode) & set('wax+'):
+            return real_open(path, mode, buffering, encoding, errors, newline,
+                             closefd, opener)
+        stem, entry, size = _files[name]
+        data = _pak_entry(stem, entry) if size else b''
+        if data is None:
+            raise OSError('cannot read %s from the archive' % entry)
+        raw = _io.BytesIO(data)
+        if 'b' in mode:
+            return raw
+        return _io.TextIOWrapper(raw, encoding, errors, newline)
+
+    def fake_stat(kind, size):
+        when = int(real_stat(_sys.executable).st_mtime)
+        return _os.stat_result((kind, 0, 0, 1, 0, 0, size, when, when, when))
+
+    def stat_(path, *args, **kwargs):
+        path, name = locate(path)
+        try:
+            return real_stat(path, *args, **kwargs)
+        except FileNotFoundError:
+            if name in _files:
+                return fake_stat(stat.S_IFREG | 0o444, _files[name][2])
+            if name in _dirs:
+                return fake_stat(stat.S_IFDIR | 0o555, 0)
+            raise
+
+    def listdir(path='.'):
+        path, name = locate(path)
+        found = dict(_dirs.get(name, {}))
+        if not found:
+            return real_listdir(path)
+        if real_isdir(path):
+            found.update((n.lower(), n) for n in real_listdir(path))
+        return list(found.values())
+
+    def isfile(path):
+        path, name = locate(path)
+        return real_isfile(path) or name in _files
+
+    def isdir(path):
+        path, name = locate(path)
+        return real_isdir(path) or name in _dirs
+
+    def exists(path):
+        path, name = locate(path)
+        return real_exists(path) or name in _files or name in _dirs
+
+    builtins.open = _io.open = open
+    _os.stat = stat_
+    _os.listdir = listdir
+    _os.path.isfile = isfile
+    _os.path.isdir = isdir
+    _os.path.exists = exists
+'''
 
 
 def _write_assets_module(
@@ -482,6 +630,7 @@ def _write_assets_module(
         "                pass\n"
         "\n"
         "    pygame.mixer.music.load = _music_load\n"
+        + _FILE_ACCESS
     )
     module_py = work / "_pytopyx_assets.py"
     module_py.write_text(text, encoding="utf-8")

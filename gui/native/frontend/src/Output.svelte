@@ -61,6 +61,12 @@
         <tr><td>{name}</td><td>{note}</td></tr>
       {/each}
     </table>
+    {#if $build.state === "done" && $build.modules?.length}
+      <details>
+        <summary>{$t("modules", { count: $build.modules.length })}</summary>
+        <div class="log-lines">{#each $build.modules as name (name)}<div>{name}</div>{/each}</div>
+      </details>
+    {/if}
   {/if}
 
   {#if $lines.length}

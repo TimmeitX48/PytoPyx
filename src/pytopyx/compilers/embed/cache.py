@@ -279,6 +279,7 @@ def graph_to_info(graph) -> dict:
 
         embed        {module name: Path}         project modules to embed
         lib_plan     [(dest rel Path, src Path)] pure-Python libs to ship
+        extra        [module name]               embedded, but not imported
         data_dirs    [Path]                      package-data dirs to copy
         ext_libs     [(name, binary Path)]       C extensions to copy
         created_inits[Path]                      empty __init__ files written
@@ -325,6 +326,7 @@ def graph_to_info(graph) -> dict:
         )
     return {
         "embed": embed,
+        "extra": [node.name for node in graph.locals if node.extra],
         "lib_plan": lib_plan,
         "data_dirs": data_dirs,
         "ext_libs": ext,
@@ -340,6 +342,7 @@ def _store_graph_snapshot(key: str, info: dict) -> None:
             (name, str(path), _file_sha(path))
             for name, path in info["embed"].items()
         ],
+        "extra": info.get("extra", []),
         "lib_plan": [
             (dest.as_posix(), str(src), _file_sha(src))
             for dest, src in info["lib_plan"]
@@ -393,6 +396,7 @@ def _graph_snapshot_valid(payload: dict) -> bool:
 def _graph_snapshot_to_info(payload: dict) -> dict:
     return {
         "embed": {name: Path(path) for name, path, _ in payload["embed"]},
+        "extra": payload["extra"],
         "lib_plan": [(Path(dest), Path(src)) for dest, src, _ in payload["lib_plan"]],
         "data_dirs": [Path(path) for path, _ in payload["data_dirs"]],
         "ext_libs": [(name, Path(path)) for name, path, _ in payload["ext_libs"]],

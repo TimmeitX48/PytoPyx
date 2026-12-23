@@ -504,3 +504,57 @@ def test_output_before_an_unhandled_error_is_not_lost(tmp_path):
     assert run.returncode == 1
     assert run.stdout.split() == ["before", "cleanup"]
     assert "ValueError: boom" in run.stderr
+
+
+@pytest.mark.skipif(not (_has_compiler and _cython3), reason="need compiler + Cython")
+def test_code_among_the_data_goes_into_the_exe(tmp_path):
+    def write(name, text):
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    write("app.py", "import importlib\n"
+          "names = ['game.settings', 'ui.settings', 'plug.one', 'extra']\n"
+          "print([importlib.import_module(n).X for n in names])\n"
+          "print(open('ui/note.txt').read())\n")
+    write("game/__init__.py", "print('not imported at startup')\n")
+    write("game/settings.py", "X = 1\n")
+    write("ui/settings.py", "X = 2\n")
+    write("ui/note.txt", "note")
+    write("plug/one.py", "try:\n    import absent_xyz_1\nexcept ImportError:\n    X = 3\n")
+    write("extra.py", "X = 4\n")
+    dist = tmp_path / "dist"
+    write("dist/extra.py", "X = 4\n")  # copied there by an earlier version
+    data = [tmp_path / n for n in ("game", "ui", "plug", "extra.py")]
+    exe = build_embed([tmp_path / "app.py"], dist, data=data)
+    run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, cwd=dist)
+    assert run.stdout.split("\n")[:3] == [
+        "not imported at startup", "[1, 2, 3, 4]", "note"], run.stderr
+    assert not list(dist.rglob("*.py"))
+    assert not (dist / "game").exists()
+    assert not (tmp_path / "ui" / "__init__.py").exists()
+
+
+@pytest.mark.skipif(
+    sys.platform != "win32" or not (_has_compiler and _cython3), reason="Windows build")
+def test_windowed_program_shows_its_error(tmp_path):
+    import ctypes
+    import time
+
+    (tmp_path / "boom.py").write_text("raise ValueError('no such level')\n")
+    exe = build_embed([tmp_path / "boom.py"], tmp_path / "d", windowed=True,
+                      exe_name="ptp-error-test")
+    run = subprocess.Popen([str(exe)], creationflags=subprocess.DETACHED_PROCESS)
+    user32 = ctypes.WinDLL("user32")
+    user32.FindWindowW.restype = ctypes.c_void_p
+    try:
+        for _ in range(100):
+            window = user32.FindWindowW("#32770", "ptp-error-test")
+            if window:
+                break
+            time.sleep(0.1)
+        assert window, run.poll()
+        user32.PostMessageW(ctypes.c_void_p(window), 0x10, None, None)
+        assert run.wait(20) == 1
+    finally:
+        run.kill()

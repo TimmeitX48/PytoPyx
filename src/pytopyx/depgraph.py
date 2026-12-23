@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence, Set
 
-from pytopyx.imports import parse_file, resolve_relative, walk_path
+from pytopyx.imports import find_module_file, parse_file, resolve_relative, walk_path
 from pytopyx.proc import NO_WINDOW
 
 _EXT_SUFFIXES = (".pyd", ".so", ".dylib")
@@ -216,6 +216,29 @@ def _builtin_names() -> "Set[str]":
     return _builtin_cache
 
 
+def module_name(path: Path, roots: "Sequence[Path]") -> str:
+    """Dotted name *path* is imported by: ``<root>/game/save.py`` is
+    ``game.save``.  Outside of every root the enclosing packages count."""
+    path = path.absolute()
+    for root in roots:
+        try:
+            parts = path.relative_to(root.absolute()).with_suffix("").parts
+        except ValueError:
+            continue
+        if len(parts) > 1 and parts[-1] == "__init__":
+            parts = parts[:-1]
+        if all(part.isidentifier() for part in parts):
+            return ".".join(parts)
+    parts = (path.stem,)
+    folder = path.parent
+    if path.stem == "__init__":
+        parts, folder = (folder.name,), folder.parent
+    while (folder / "__init__.py").is_file() and folder.name.isidentifier():
+        parts = (folder.name, *parts)
+        folder = folder.parent
+    return ".".join(parts)
+
+
 @dataclass
 class ModuleNode:
     """One module discovered during auto-collection."""
@@ -239,6 +262,8 @@ class ModuleNode:
     # (function body, try/if block).  Its own imports are then treated as
     # optional too: unresolved ones are shipped-or-skipped, never fatal.
     tolerant: bool = False
+    # Embedded because the user added the file, not because it is imported.
+    extra: bool = False
 
 
 @dataclass
@@ -343,6 +368,7 @@ class DependencyGraph:
         self._listing_set: Dict[Path, Set[str]] = {}
         self._dir_stems: Dict[Path, Dict[str, List[str]]] = {}
         self._stat_cache: Dict[Path, bool] = {}
+        self._listed: Dict[str, Path] = {}
 
     # ------------------------------------------------------------------
     # Public entry
@@ -353,6 +379,7 @@ class DependencyGraph:
         skip_libs: "Sequence[str] | None" = None,
         skip_test_trees: bool = True,
         on_progress: "Optional[Callable[[int, int], None]]" = None,
+        extra: "Sequence[str | Path]" = (),
     ) -> Graph:
         """Walk *entries* and all their transitive imports.
 
@@ -368,6 +395,9 @@ class DependencyGraph:
         the GUI) report live progress while the walk runs instead of freezing
         on a silent phase.  It is throttled internally so a large graph does
         not spam the sink.
+
+        ``extra`` lists project files to embed even if nothing imports them.
+        What they import themselves is optional.
 
         Returns a :class:`Graph` whose ``nodes`` (by dotted name), ``errors``
         and ``skips`` describe what was found.
@@ -392,8 +422,8 @@ class DependencyGraph:
             self._sys_dirs = self._default_sys_dirs()
 
         # Seed with the entry modules (always local).
-        for ep in entry_paths:
-            self._adopt_local(ep)
+        for i, ep in enumerate(entry_paths):
+            self._adopt_local(ep, entry=i == 0)
 
         # Worklist: keep walking any pure-Python module (local or not) whose
         # imports have not yet been scanned.  Expands transitively through
@@ -422,9 +452,17 @@ class DependencyGraph:
                 # Sorted: the first import that reaches a module decides how it
                 # is treated, so a set's random order gave random results.
                 for child in sorted(strict | tolerant):
-                    if child in self._nodes:
-                        if child in tolerant:
-                            self._nodes[child].tolerant = True
+                    known = self._nodes.get(child)
+                    if known is not None:
+                        if known.kind != "local":
+                            if child in tolerant:
+                                known.tolerant = True
+                        elif known.tolerant and child in strict:
+                            # First reached lazily: its imports are not
+                            # optional after all.
+                            known.tolerant = False
+                            scanned.discard(child)
+                            worklist.append(child)
                         continue
                     cnode = self._classify(
                         child, node, tolerant=child in tolerant or node_tolerant
@@ -453,6 +491,19 @@ class DependencyGraph:
                 maybe_report()
 
         process_worklist([n.name for n in self._nodes.values() if n.tree is not None])
+
+        for path in map(Path, extra):
+            name = module_name(path, self._project_dirs)
+            if name in self._nodes:
+                continue
+            _, tree = parse_file(path)
+            if tree is None:
+                self._skips.append((name, "not valid Python", None))
+                continue
+            self._nodes[name] = ModuleNode(
+                name=name, kind="local", path=path, tree=tree,
+                tolerant=True, extra=True)
+            process_worklist([name])
 
         # A parent package is only ever created as a side effect of adopting
         # one of its children, so it may never enter the worklist above (its
@@ -517,7 +568,8 @@ class DependencyGraph:
         reason = _default_skip(name, node.path)
         if reason is not None:
             return reason
-        if via_tolerant:
+        # What the project itself imports in a function is there to be used.
+        if via_tolerant and importer.kind != "local":
             for prefix in _TOLERANT_ANTI_BLOAT:
                 if name == prefix or name.startswith(prefix + "."):
                     return f"lazy/optional anti-bloat (needed only when used)"
@@ -530,9 +582,11 @@ class DependencyGraph:
     # ------------------------------------------------------------------
     # Walking internals
     # ------------------------------------------------------------------
-    def _adopt_local(self, path: Path) -> None:
-        """Register an entry point as a local module node."""
-        name = self._name_for_file(path)
+    def _adopt_local(self, path: Path, entry: bool = False) -> None:
+        """Register a listed source as a local module node.  The entry point
+        is a script and goes by its bare name."""
+        name = path.stem if entry else module_name(path, self._project_dirs)
+        self._listed.setdefault(path.stem, path)
         res = ModuleNode(
             name=name,
             kind="local",
@@ -541,9 +595,6 @@ class DependencyGraph:
         )
         _, res.tree = parse_file(path)
         self._nodes[name] = res
-
-    def _name_for_file(self, path: Path) -> str:
-        return path.stem
 
     def _scan_imports(self, node: ModuleNode) -> "tuple[Set[str], Set[str]]":
         """Return ``(strict, tolerant)`` sets of imported dotted names.
@@ -605,12 +656,11 @@ class DependencyGraph:
         for stmt in node.tree.body:
             if isinstance(stmt, (ast.Import, ast.ImportFrom)):
                 handle(stmt, not node.tolerant)
-        if node.kind != "local":
-            for stmt in ast.walk(node.tree):
-                if id(stmt) in top_ids:
-                    continue
-                if isinstance(stmt, (ast.Import, ast.ImportFrom)):
-                    handle(stmt, False)
+        for stmt in ast.walk(node.tree):
+            if id(stmt) in top_ids:
+                continue
+            if isinstance(stmt, (ast.Import, ast.ImportFrom)):
+                handle(stmt, False)
         return strict, tolerant
 
     def _adopt_local_parents(self, name: "str | None" = None) -> "List[str]":
@@ -641,7 +691,8 @@ class DependencyGraph:
                 prefix = ".".join(parts[:i])
                 if prefix in self._nodes:
                     continue
-                parent_path, parent_tree = self._find_local(prefix)
+                parent_path, parent_tree = find_module_file(
+                    prefix, self._project_dirs)
                 if parent_path is None:
                     continue
                 self._nodes[prefix] = self._mk(
@@ -661,6 +712,9 @@ class DependencyGraph:
         local_path, local_tree = self._find_local(name)
         if local_path is not None:
             return self._mk(name, "local", local_path, pure=True, tree=local_tree)
+        # A listed source in a subfolder that the program puts on sys.path.
+        if name in self._listed:
+            return self._mk(name, "local", self._listed[name], pure=True)
 
         # 2) C-extension (``.pyd``/``.so``) in stdlib / site-packages.
         ext = self._find_extension(name)

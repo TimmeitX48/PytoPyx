@@ -21,6 +21,7 @@ export function outputFiles(cfg, env, t) {
   if (cfg.mode === "setup") rows.push([target(cfg), t("file_installer")]);
   rows.push([programName(cfg) + ".exe", t("file_app")]);
   for (const path of cfg.data || []) {
+    if ((env.code || []).includes(path)) continue; // compiled into the exe
     if (isFile(path)) rows.push([base(path), ""]);
     else if (cfg.pack_assets) rows.push([`_resources\\${base(path)}\\${base(path)}.pak`, t("file_encrypted")]);
     else rows.push([base(path) + "\\", ""]);

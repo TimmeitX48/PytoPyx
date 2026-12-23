@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Optional
 
 from ..discovery import CompilerError
+from ...imports import parse_file
 
 _ERR_NAMES = {
     0: "OK",
@@ -179,6 +180,40 @@ def _is_ignorable_python(name: str) -> bool:
 def _data_ignore(_dir: str, names) -> "list[str]":
     """shutil.copytree ignore: drop Python sources from --data bundles."""
     return [n for n in names if _is_ignorable_python(n)]
+
+
+def _data_modules(path: Path) -> "list[Path]":
+    """Python modules in the --data entry *path*, to be compiled into the exe.
+    Tests and folders of installed packages are not part of the program."""
+    if path.is_file():
+        module = path.suffix.lower() == ".py" and path.stem.isidentifier()
+        return [path] if module and parse_file(path)[1] is not None else []
+    found = []
+    for folder, dirs, files in os.walk(path):
+        dirs[:] = sorted(
+            d for d in dirs
+            if d.isidentifier() and d not in _NOT_PROGRAM_DIRS
+            and not Path(folder, d, "pyvenv.cfg").is_file())
+        found += [Path(folder, f) for f in sorted(files)
+                  if f.endswith(".py") and f[:-3].isidentifier()]
+    return found
+
+
+_NOT_PROGRAM_DIRS = frozenset(
+    {"__pycache__", "node_modules", "test", "tests", "testing"})
+
+
+def _only_code(path: Path) -> bool:
+    """Is there Python code in the --data entry *path* and nothing else?"""
+    if path.is_file():
+        return bool(_data_modules(path))
+    code = False
+    for _folder, _dirs, files in os.walk(path):
+        for name in files:
+            if not _is_ignorable_python(name):
+                return False
+            code = code or name.endswith(".py")
+    return code
 
 
 def _copy_data_dir(src: Path, dest: Path) -> None:

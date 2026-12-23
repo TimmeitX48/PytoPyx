@@ -103,6 +103,7 @@ class BuildWorker(threading.Thread):
         ("status", text),
         ("progress", fraction),
         ("phase", phase, i, n),
+        ("modules", names),
         ("done", out_path)   |   ("error", message)
     """
 
@@ -118,6 +119,7 @@ class BuildWorker(threading.Thread):
             if kwargs.get(key):
                 self._inputs.append(kwargs[key])
         self._before = None
+        self._modules: "list[str]" = []
         self._events = events
         self._cancelled = threading.Event()
 
@@ -135,6 +137,9 @@ class BuildWorker(threading.Thread):
         if "inputs" in info and self._config.get("cache", True):
             self._inputs.extend(info["inputs"])
             self._before = _snapshot(self._inputs, self._cancelled)
+        if "modules" in info:
+            self._modules = info["modules"]
+            self._emit(("modules", self._modules))
         self._emit(
             ("phase", info.get("phase", ""), info.get("i"), info.get("n"))
         )
@@ -148,6 +153,7 @@ class BuildWorker(threading.Thread):
                 if current is not None and current == previous["files"]:
                     self.snapshot = previous
                     self.unchanged = True
+                    self._emit(("modules", previous["modules"]))
                     self._emit(("done", previous["out"]))
                     return
             if self._config.get("cache", True) and self._config.get("mode") in ("pyx", "pyd"):
@@ -168,7 +174,8 @@ class BuildWorker(threading.Thread):
             result = _snapshot(outputs, self._cancelled)
             if after == self._before and result is not None:
                 self.snapshot = dict(config=self._config, paths=self._inputs + outputs,
-                                     files={**after, **result}, out=str(out_path))
+                                     files={**after, **result}, out=str(out_path),
+                                     modules=self._modules)
         self._emit(("done", str(out_path)))
 
     def _build(self) -> None:

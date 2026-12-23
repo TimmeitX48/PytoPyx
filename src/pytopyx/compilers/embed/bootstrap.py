@@ -6,12 +6,54 @@ from types import MappingProxyType
 from typing import List, Mapping, Sequence
 
 
+_ERROR_BOX = '''\
+cdef extern from *:
+    """
+    #include <windows.h>
+    #ifdef _MSC_VER
+    #pragma comment(lib, "user32.lib")
+    #endif
+    static void ptp_error_box(PyObject *title, PyObject *text) {
+        wchar_t *a = PyUnicode_AsWideCharString(title, NULL);
+        wchar_t *b = PyUnicode_AsWideCharString(text, NULL);
+        if (a && b) {
+            Py_BEGIN_ALLOW_THREADS
+            MessageBoxW(NULL, b, a, MB_ICONERROR | MB_SETFOREGROUND);
+            Py_END_ALLOW_THREADS
+        }
+        PyErr_Clear();
+        PyMem_Free(a);
+        PyMem_Free(b);
+    }
+    """
+    void ptp_error_box(object title, object text)
+
+def _show_error(text):
+    # With a console or a redirected stderr the text is printed as usual.
+    if sys.__stderr__ is None:
+        title = os.path.splitext(os.path.basename(sys.executable))[0]
+        ptp_error_box(title, text.replace('\\0', '')[-3000:])
+
+try:
+    _bootstrap()
+except SystemExit as exc:
+    if isinstance(exc.code, str):
+        _show_error(exc.code)
+    raise
+except Exception as exc:
+    import traceback
+    _show_error(''.join(traceback.format_exception(exc)))
+    raise
+'''
+
+
 def _write_bootstrap_pyx(
     work: Path,
     main_module: str,
     packages: "List[str]",
     assets_shim: bool = False,
     files: "Mapping[str, str]" = MappingProxyType({}),
+    windowed: bool = False,
 ) -> Path:
     """Generate the embedded entry module that sets up ``sys.path`` for the
     shipped ``_libs`` directory and then imports the real main module.  A
@@ -36,7 +78,10 @@ def _write_bootstrap_pyx(
 
     *files* maps every embedded module to its path relative to the project;
     ``__file__`` becomes that path below the exe's directory, where ``--data``
-    copies are as well."""
+    copies are as well.
+
+    A *windowed* program has nowhere to print an unhandled exception to, so
+    it is shown in a message box."""
     bootstrap = work / "_pytopyx_bootstrap.pyx"
     pkg_lines = "".join(f"{pkg!r}: None,\n        " for pkg in packages)
     shim_block = (
@@ -45,10 +90,15 @@ def _write_bootstrap_pyx(
         "        _pytopyx_assets.patch_pygame()\n"
         "    except Exception:\n"
         "        pass\n"
+        "    import _pytopyx_assets\n"
+        "    _pytopyx_assets.patch_files()\n"
         "\n"
         if assets_shim
         else ""
     )
+    run = "_bootstrap()\n"
+    if windowed:
+        run = _ERROR_BOX
     text = (
         "# generated bootstrap entry for PyToPyX embed auto-mode\n"
         "import os\n"
@@ -60,6 +110,8 @@ def _write_bootstrap_pyx(
         "_EMBEDDED_PACKAGES = {\n"
         f"        {pkg_lines}}}\n"
         f"_FILES = {dict(sorted(files.items()))!r}\n"
+        "\n"
+        "_dll_dirs = []\n"
         "\n"
         "class _PytopyxInittabFinder:\n"
         "    \"\"\"Resolve dotted modules registered in Cython's inittab.\n"
@@ -112,6 +164,13 @@ def _write_bootstrap_pyx(
         "    if os.path.isdir(libs) and os.path.normcase(libs) not in map(\n"
         "            os.path.normcase, sys.path):\n"
         "        sys.path.insert(0, libs)\n"
+        # Wheels like kivy_deps look for their DLLs below sys.prefix, which is
+        # another folder when the program runs on an installed Python.
+        "    share = os.path.join(exe_dir, 'share')\n"
+        "    for name in os.listdir(share) if os.path.isdir(share) else ():\n"
+        "        folder = os.path.join(share, name, 'bin')\n"
+        "        if os.path.isdir(folder):\n"
+        "            _dll_dirs.append(os.add_dll_directory(folder))\n"
         "    if not any(p.endswith('.zip') and os.path.isfile(p)\n"
         "               or os.path.isdir(os.path.join(p, 'encodings'))\n"
         "               for p in sys.path if p):\n"
@@ -124,7 +183,7 @@ def _write_bootstrap_pyx(
         + "    _ensure_embedded_packages()\n"
         "    importlib.import_module(" + repr(main_module) + ")\n"
         + "\n"
-        + "_bootstrap()\n"
+        + run
     )
     bootstrap.write_text(text, encoding="utf-8")
     return bootstrap

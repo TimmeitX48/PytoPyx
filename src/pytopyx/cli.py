@@ -320,9 +320,10 @@ def build_embed_parser() -> argparse.ArgumentParser:
         action="append",
         default=[],
         metavar="PATH",
-        help="extra non-Python asset (dir or file) to copy next to the exe, "
+        help="extra asset (dir or file) to copy next to the exe, "
         "preserving its top-level name; resolve it at runtime relative to "
-        "sys.executable (repeatable)",
+        "sys.executable (repeatable). Python modules in it are compiled "
+        "into the exe instead",
     )
     parser.add_argument(
         "--exe-name",

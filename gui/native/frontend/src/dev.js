@@ -16,7 +16,7 @@ let cfg = {
   },
   _build: {
     running: { state: "running" },
-    done: { state: "done", out: "C:\\projects\\weather\\dist\\main.exe" },
+    done: { state: "done", out: "C:\\projects\\weather\\dist\\main.exe", modules: ["forecast.api", "forecast.icons", "main"] },
     failed: {
       state: "failed",
       error: "auto-collection found unresolvable imports: requests; if a missing C-extension is not needed by your app, pass --skip-libs requests",

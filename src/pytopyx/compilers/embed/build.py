@@ -43,7 +43,9 @@ from .libs import _copy_package_data, _write_lib_module_plan
 from .pack import (
     _auto_generate_key,
     _copy_data_dir,
+    _data_modules,
     _derive_vpk_key,
+    _only_code,
     _pack_data_dir,
     _resolve_native_tool,
     _set_hidden_attributes,
@@ -52,7 +54,8 @@ from .pack import (
 from .runtime import external_dlls, ship_python_runtime, ship_tcl, ship_vc_runtime
 from .inno import _INNO_FILES, _resolve_iscc, _run_installer
 from ..toolkit import _check_reserved, _work_dir, _write_pxd_deps
-from ...depgraph import DependencyGraph
+from ...depgraph import DependencyGraph, module_name
+from ...imports import parse_file
 from ... import libsdl
 
 
@@ -96,7 +99,8 @@ def _resolve_main_module(
         return main_module
     wanted = Path(main_module)
     if wanted.suffix.lower() != ".py":
-        return main_module
+        nested = [name for name in embed_files if name.endswith("." + main_module)]
+        return nested[0] if len(nested) == 1 else main_module
     abs_wanted = wanted.absolute()
     for name, src in embed_files.items():
         if src.absolute() == abs_wanted:
@@ -111,6 +115,32 @@ def _resolve_main_module(
     if wanted.stem in embed_files:
         return wanted.stem
     return main_module
+
+
+def _remove_copied_code(out_dir: Path, code: "Sequence[Path]") -> None:
+    """Earlier builds copied these files next to the exe as plain text."""
+    for path in code:
+        old = out_dir / path.name
+        try:
+            if not old.samefile(path) and old.read_bytes() == path.read_bytes():
+                old.unlink()
+        except OSError:
+            pass
+
+
+def _fill_packages(embed_files: "dict[str, Path]", work: Path) -> None:
+    """Python imports ``plugins.x`` from a folder without ``__init__.py``;
+    the embedded copy needs a real, empty package for that."""
+    missing = {
+        ".".join(parts[:i])
+        for parts in (name.split(".") for name in embed_files)
+        for i in range(1, len(parts))
+    } - set(embed_files)
+    if missing:
+        empty = work / "empty" / "__init__.py"
+        empty.parent.mkdir(exist_ok=True)
+        empty.write_text("", encoding="utf-8")
+        embed_files.update((name, empty) for name in sorted(missing))
 
 
 def _skip_libs_hint(errors) -> str:
@@ -200,6 +230,7 @@ def build_embed(
         (a directory ``frontend`` lands at ``<out_dir>/frontend``).  Own
         Python modules are embedded, but arbitrary files are not — pass them
         here and resolve them at runtime relative to ``sys.executable``.
+        ``.py`` files among them are embedded as well, not copied.
     exe_name : str, optional
         Name of the produced executable **without** extension (defaults to
         *main_module*, e.g. ``app`` -> ``app.exe``).
@@ -380,6 +411,11 @@ def _build_embed(
         if not Path(d).exists():
             raise CompilerError(f"data path not found: {Path(d)}")
 
+    # Code goes into the exe, only the rest is copied.
+    code_files = [path for d in data for path in _data_modules(Path(d))]
+    listed_code = [*sources, *(p for p in map(Path, data) if p in code_files)]
+    data = [d for d in data if not _only_code(Path(d))]
+
     compiler = compiler or find_compiler()
     if compiler is None:
         raise CompilerError(NO_COMPILER_MESSAGE)
@@ -406,6 +442,7 @@ def _build_embed(
     # --- Auto-collect modules & libraries ---
     # module name -> source file for every project module we embed.
     embed_files: "dict[str, Path]" = {}
+    extra_modules: "set[str]" = set()
     lib_plan: "list[tuple[Path, Path]]" = []  # (dest rel, source .py)
     data_dirs: "list[Path]" = []  # top-level package dirs to copy data from
     ext_libs: "list[tuple[str, Path]]" = []  # (name, binary path)
@@ -421,7 +458,8 @@ def _build_embed(
         sys_dirs = _probe._sys_dirs or _probe._default_sys_dirs()
         if lib_sources:
             sys_dirs = [*[Path(p) for p in lib_sources], *sys_dirs]
-        libs_live = libsdl.manifest_digest()
+        code_key = "".join(f"\0{p}" for p in code_files)
+        libs_live = libsdl.manifest_digest() + code_key
         libs_dir = libsdl.installed_dir()
         if libs_dir is not None:
             sys_dirs = [libs_dir, *sys_dirs]
@@ -450,6 +488,7 @@ def _build_embed(
                 graph = DependencyGraph(project_dirs, sys_dirs).collect(
                     scan_sources,
                     skip_libs=skip_libs,
+                    extra=code_files,
                 )
                 if not autodownload or _attempt == 1:
                     break
@@ -467,7 +506,7 @@ def _build_embed(
                 if fresh is None or fresh in sys_dirs:
                     break
                 sys_dirs = [fresh, *sys_dirs]
-                libs_live = libsdl.manifest_digest()
+                libs_live = libsdl.manifest_digest() + code_key
             if dump_imports is not None:
                 _write_imports_manifest(dump_imports, graph)
             if graph.errors:
@@ -502,6 +541,7 @@ def _build_embed(
             )
 
         embed_files.update(graph_info["embed"])
+        extra_modules.update(graph_info["extra"])
         lib_plan.extend(graph_info["lib_plan"])
         data_dirs.extend(graph_info["data_dirs"])
         ext_libs.extend(graph_info["ext_libs"])
@@ -509,7 +549,15 @@ def _build_embed(
 
     # In manual mode, only the explicitly listed sources are embedded.
     if not embed_files:
-        embed_files = {module_stem(s): s for s in sources}
+        roots = [Path(p) for p in project_roots] or [sources[0].parent]
+        embed_files = {module_stem(sources[0]): sources[0]}
+        for path in sources[1:]:
+            embed_files.setdefault(module_name(path, roots), path)
+        for path in code_files:
+            name = module_name(path, roots)
+            if name not in embed_files and parse_file(path)[1] is not None:
+                embed_files[name] = path
+                extra_modules.add(name)
 
     resolved_main = _resolve_main_module(main_module, sources, embed_files)
     if resolved_main not in embed_files:
@@ -519,6 +567,20 @@ def _build_embed(
             "name or the path to a project .py file"
         )
     main_module = resolved_main
+    own_modules = sorted(set(embed_files) - {"_pytopyx_assets"})
+    print(f"PyToPyX embed: modules in the exe ({len(own_modules)}): "
+          + ", ".join(own_modules))
+    embedded = {Path(p).resolve() for p in embed_files.values()}
+    for path in code_files:
+        if path.resolve() not in embedded:
+            print(f"PyToPyX embed: warning: not embedded, not valid Python or "
+                  f"its name is taken: {path}")
+
+    # Report real inputs before adding temporary generated modules.
+    inputs = [*embed_files.values(), *code_files, *data_dirs, compiler.cc]
+    inputs.extend(path for _, path in lib_plan)
+    inputs.extend(path for _, path in ext_libs)
+    _fill_packages(embed_files, work)
 
     # Bootstrap is needed when we must teach the interpreter where to find
     # the shipped pure-Python/extension libraries at startup, or when dotted
@@ -533,14 +595,9 @@ def _build_embed(
         }
     )
     need_bootstrap = bool(
-        lib_plan or ext_libs or embedded_packages or pack_assets
+        lib_plan or ext_libs or embedded_packages or pack_assets or windowed
         or any(b"__file__" in Path(src).read_bytes() for src in embed_files.values())
     )
-
-    # Report real inputs before adding temporary generated modules.
-    inputs = [*embed_files.values(), *data_dirs, compiler.cc]
-    inputs.extend(path for _, path in lib_plan)
-    inputs.extend(path for _, path in ext_libs)
 
     # --- Generate the assets runtime module (packed --pack-assets builds) ---
     # A small stdlib-only module is embedded next to the app so it can start
@@ -585,7 +642,8 @@ def _build_embed(
 
     for i, (name, src) in enumerate(embed_files.items(), 1):
         if i == 1 and progress is not None:
-            _phase("translate", i, len(embed_files), inputs=list(map(str, inputs)))
+            _phase("translate", i, len(embed_files),
+                   inputs=list(map(str, inputs)), modules=own_modules)
         else:
             _phase("translate", i, len(embed_files))
         namespace = "/".join(name.split(".")[:-1])
@@ -674,7 +732,9 @@ def _build_embed(
     if need_bootstrap:
         bootstrap_name = "_pytopyx_bootstrap"
         pyx_files[bootstrap_name] = _write_bootstrap_pyx(
-            work, main_module, embedded_packages, assets_shim=pack_assets,
+            work, main_module,
+            # Code nobody imports must not run at startup.
+            [p for p in embedded_packages if p not in extra_modules], assets_shim=pack_assets, windowed=windowed,
             files={
                 name: name.replace(".", "/")
                 + ("/__init__.py" if Path(src).name == "__init__.py" else ".py")
@@ -747,6 +807,10 @@ def _build_embed(
         shipped += ship_python_runtime(out_dir, py, Path(stdlib), cache=cache)
         if any(name == "_tkinter" for name, _ in ext_libs) and ship_tcl(out_dir, py):
             shipped.append("tcl")
+    else:
+        # A path file left by an earlier build would cut off the system Python.
+        (out_dir / f"{py.pyname}._pth").unlink(missing_ok=True)
+    if sys.platform == "win32":
         dlls, modules = external_dlls(data_dirs)
         planned = {rel for rel, _ in lib_plan}
         lib_plan.extend(m for m in modules if m[0] not in planned)
@@ -756,9 +820,6 @@ def _build_embed(
             log_entries.append(f"shipped external DLL: {rel}")
         if dlls:
             shipped.append("share")
-    else:
-        # A path file left by an earlier build would cut off the system Python.
-        (out_dir / f"{py.pyname}._pth").unlink(missing_ok=True)
 
     # Ship the auto-collected pure-Python libraries as bytecode and any
     # C extensions natively (with their native DLL dependencies), reproducing
@@ -793,6 +854,7 @@ def _build_embed(
     resources_dir = out_dir / "_resources"
 
     _phase("data")
+    _remove_copied_code(out_dir, listed_code)
     if not pack_assets:
         for d in data:
             data_src = Path(d)

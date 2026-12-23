@@ -456,3 +456,55 @@ def test_relative_import_of_a_package_attribute_is_not_an_error(tmp_path):
     main.write_text("import pkg.bad\n", encoding="utf-8")
     errors = DependencyGraph([tmp_path]).collect([main]).errors
     assert [e.name for e in errors] == ["pkg.nowhere"]
+
+
+def _tree(root: Path, **files: str) -> None:
+    for name, text in files.items():
+        path = root / (name.replace("__", "/") + ".py")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+
+def test_listed_sources_keep_their_package(tmp_path):
+    _tree(tmp_path, app="", game__settings="", ui__settings="")
+    (tmp_path / "game" / "__init__.py").write_text("")
+    paths = [tmp_path / p for p in (
+        "app.py", "game/__init__.py", "game/settings.py", "ui/settings.py")]
+    g = DependencyGraph().collect(paths)
+    assert set(g.nodes) == {"app", "game", "game.settings", "ui.settings"}
+
+
+def test_source_in_a_subfolder_is_found_by_its_bare_name(tmp_path):
+    _tree(tmp_path, app="import helpers\n", lib__helpers="")
+    g = DependencyGraph().collect([tmp_path / "app.py", tmp_path / "lib/helpers.py"])
+    assert g.errors == []
+    assert "helpers" in g.nodes
+
+
+def test_lazy_imports_of_the_project_are_collected(tmp_path):
+    site = tmp_path / "site"
+    _tree(site, numpy="")
+    _tree(tmp_path / "p", app="def f():\n    import late, numpy, absent\n", late="")
+    g = DependencyGraph([tmp_path / "p"], [site]).collect([tmp_path / "p" / "app.py"])
+    assert g.errors == []
+    assert {"late", "numpy"} <= set(g.nodes)
+
+
+def test_module_reached_lazily_and_directly_has_to_resolve(tmp_path):
+    _tree(tmp_path, app="import a, b\n", a="def f():\n    import c\n",
+          b="def f():\n    import c\n", c="import absent_xyz\n")
+    assert DependencyGraph([tmp_path]).collect([tmp_path / "app.py"]).errors == []
+    for direct in ("a", "b"):
+        _tree(tmp_path, **{direct: "import c\n"})
+        errors = DependencyGraph([tmp_path]).collect([tmp_path / "app.py"]).errors
+        assert [e.name for e in errors] == ["absent_xyz"]
+        _tree(tmp_path, **{direct: "def f():\n    import c\n"})
+
+
+def test_extra_modules_may_be_broken(tmp_path):
+    _tree(tmp_path, app="", plug__a="import absent_xyz\n", plug__b="print 1\n")
+    g = DependencyGraph([tmp_path]).collect(
+        [tmp_path / "app.py"], extra=[tmp_path / "plug/a.py", tmp_path / "plug/b.py"])
+    assert g.errors == []
+    assert set(g.nodes) == {"app", "plug.a"}
+    assert g.nodes["plug.a"].extra

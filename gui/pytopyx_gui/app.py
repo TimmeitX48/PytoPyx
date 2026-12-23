@@ -181,9 +181,17 @@ def _ui_state(app: _AppState) -> dict:
         "compilers": app.compilers,
         "scanning": app.scanning,
         "out_dir": _out_dir(app.settings),
+        "code": _code_entries(app.settings.data),
     }
     state["_build"] = dict(app.build)
     return state
+
+
+def _code_entries(paths: "list[str]") -> "list[str]":
+    """Resources that hold only Python code: they go into the exe."""
+    from pytopyx.compilers.embed.pack import _only_code
+
+    return [p for p in paths if _only_code(Path(p))]
 
 
 def _pytopyx_version() -> str:
@@ -249,6 +257,7 @@ class _AppState:
         self.settings = BuildSettings.defaults()
         self.worker: "BuildWorker | None" = None
         self.last_out: "str | None" = None
+        self.modules: "list[str]" = []
         self.closed = False
         self.build: dict = {"state": "idle"}
         self.compilers: "list[dict]" = []
@@ -275,6 +284,8 @@ def _drain_worker(app: _AppState, events: "queue.Queue") -> None:
             _bridge.bridge.progress(ev[1])
         elif kind == "phase":
             _phase_progress(ev[1], ev[2], ev[3])
+        elif kind == "modules":
+            app.modules = ev[1]
         elif kind == "compilers":
             app.compilers = ev[1]
             app.scanning = False
@@ -282,7 +293,8 @@ def _drain_worker(app: _AppState, events: "queue.Queue") -> None:
         elif kind == "done":
             app.last_out = ev[1]
             unchanged = bool(app.worker and app.worker.unchanged)
-            app.build = {"state": "done", "out": ev[1], "unchanged": unchanged}
+            app.build = {"state": "done", "out": ev[1], "unchanged": unchanged,
+                         "modules": app.modules}
             _push(app)
             _bridge.bridge.progress(1.0)
             _bridge.bridge.status("")
@@ -325,6 +337,7 @@ def _start_build(app: _AppState) -> None:
     previous = app.worker.snapshot if app.worker else None
     app.worker = BuildWorker(kwargs, EVENT_QUEUE, previous)
     app.last_out = None
+    app.modules = []
     app.worker.start()
     app.build = {"state": "running"}
     _push(app)
