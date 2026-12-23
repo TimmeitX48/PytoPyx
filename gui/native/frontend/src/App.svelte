@@ -73,7 +73,7 @@
   <select aria-label={$t("language")} value={$cfg.language} on:change={(e) => set("language", e.target.value)}>
     {#each LANGUAGES as [code, name]}<option value={code}>{name}</option>{/each}
   </select>
-  {#if noCompiler}
+  {#if noCompiler && !running}
     <p class="bad">{$t("no_compiler")}</p>
     <button on:click={() => send({ type: "rescan" })}>{$t("rescan")}</button>
     <button on:click={() => browse("compiler", $t("compiler"))}>{$t("set_path")}</button>

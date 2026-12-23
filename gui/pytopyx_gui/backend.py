@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import queue
+import stat
 import threading
 import traceback
 from pathlib import Path
@@ -57,6 +59,42 @@ class CompilerScan(threading.Thread):
         self._events.put(("compilers", found))
 
 
+def _snapshot(paths, cancelled):
+    """Track tree membership and file versions. Failure always forces a rebuild."""
+    files = {}
+
+    def visit(path):
+        if cancelled.is_set():
+            raise BuildCancelled()
+        if path in files:
+            return
+        info = path.lstat()
+        attributes = getattr(info, "st_file_attributes", 0)
+        if stat.S_ISLNK(info.st_mode) or attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise OSError("linked directory or file")
+        if stat.S_ISDIR(info.st_mode):
+            files[path] = None
+            for child in path.iterdir():
+                visit(child)
+        elif stat.S_ISREG(info.st_mode):
+            digest = hashlib.sha256()
+            with path.open("rb") as stream:
+                for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                    if cancelled.is_set():
+                        raise BuildCancelled()
+                    digest.update(chunk)
+            files[path] = digest.digest()
+        else:
+            raise OSError("unsupported file type")
+
+    try:
+        for path in paths:
+            visit(Path(path))
+    except OSError:
+        return None
+    return files
+
+
 class BuildWorker(threading.Thread):
     """Runs a build in the background; emits tuples into ``events``.
 
@@ -68,12 +106,21 @@ class BuildWorker(threading.Thread):
         ("done", out_path)   |   ("error", message)
     """
 
-    def __init__(self, kwargs: dict, events: "queue.Queue") -> None:
+    def __init__(self, kwargs: dict, events: "queue.Queue", previous=None) -> None:
         super().__init__(daemon=True)
         self._kwargs = dict(kwargs)
+        self._config = dict(kwargs)
+        self._previous = previous
+        self.snapshot = None
+        self.unchanged = False
+        self._inputs = list(kwargs.get("sources", [])) + list(kwargs.get("data", []))
+        for key in ("main_module", "setup_iss", "compiler", "vpk", "assets_dll", "vpk_dll"):
+            if kwargs.get(key):
+                self._inputs.append(kwargs[key])
+        self._before = None
         self._events = events
         self._cancelled = threading.Event()
-        self._emit(("status", tr("find_compiler")))
+
 
     def request_stop(self) -> None:
         """Ask the running build to stop at the next progress tick."""
@@ -85,11 +132,46 @@ class BuildWorker(threading.Thread):
     def _on_progress(self, info: dict) -> None:
         if self._cancelled.is_set():
             raise BuildCancelled()
+        if "inputs" in info and self._config.get("cache", True):
+            self._inputs.extend(info["inputs"])
+            self._before = _snapshot(self._inputs, self._cancelled)
         self._emit(
             ("phase", info.get("phase", ""), info.get("i"), info.get("n"))
         )
 
     def run(self) -> None:
+        try:
+            previous, self._previous = self._previous, None
+            if previous and previous["config"] == self._config:
+                self._emit(("status", tr("checking")))
+                current = _snapshot(previous["paths"], self._cancelled)
+                if current is not None and current == previous["files"]:
+                    self.snapshot = previous
+                    self.unchanged = True
+                    self._emit(("done", previous["out"]))
+                    return
+            if self._config.get("cache", True) and self._config.get("mode") in ("pyx", "pyd"):
+                self._before = _snapshot(self._inputs, self._cancelled)
+            self._build()
+        except BuildCancelled:
+            self._emit(("stopped", None))
+
+    def _finish(self, out_path):
+        if self._before is not None:
+            after = _snapshot(self._inputs, self._cancelled)
+            outputs = [out_path]
+            if self._config.get("mode", "dir") in ("dir", "setup"):
+                outputs.append(self._config["out_dir"])
+            for key in ("log", "dump_imports"):
+                if self._config.get(key):
+                    outputs.append(self._config[key])
+            result = _snapshot(outputs, self._cancelled)
+            if after == self._before and result is not None:
+                self.snapshot = dict(config=self._config, paths=self._inputs + outputs,
+                                     files={**after, **result}, out=str(out_path))
+        self._emit(("done", str(out_path)))
+
+    def _build(self) -> None:
         from pytopyx.compilers import CompilerError, build_embed
 
         mode = self._kwargs.get("mode", "dir")
@@ -97,6 +179,7 @@ class BuildWorker(threading.Thread):
         if mode == "pyx":  # the only target that needs no compiler
             self._run_simple(lambda: self._translate(exact))
             return
+        self._emit(("status", tr("find_compiler")))
         try:
             compiler = resolve_compiler(
                 self._kwargs.pop("prefer", "gcc"),
@@ -136,7 +219,7 @@ class BuildWorker(threading.Thread):
             self._emit(("error", str(exc)))
             return
         cap.flush()
-        self._emit(("done", str(out_path)))
+        self._finish(out_path)
 
 
     def _main_file(self) -> Path:
@@ -163,7 +246,7 @@ class BuildWorker(threading.Thread):
             self._emit(("error", str(exc)))
             return
         cap.flush()
-        self._emit(("done", str(out_path)))
+        self._finish(out_path)
 
 
 class _Capture:

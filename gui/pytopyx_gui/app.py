@@ -281,11 +281,12 @@ def _drain_worker(app: _AppState, events: "queue.Queue") -> None:
             _push(app)
         elif kind == "done":
             app.last_out = ev[1]
-            app.build = {"state": "done", "out": ev[1]}
+            unchanged = bool(app.worker and app.worker.unchanged)
+            app.build = {"state": "done", "out": ev[1], "unchanged": unchanged}
             _push(app)
             _bridge.bridge.progress(1.0)
             _bridge.bridge.status("")
-            _log("ok", tr("built", path=ev[1]))
+            _log("ok", tr("unchanged" if unchanged else "built", path=ev[1]))
         elif kind == "error":
             app.build = {"state": "failed", "error": ev[1]}
             _push(app)
@@ -301,7 +302,7 @@ def _drain_worker(app: _AppState, events: "queue.Queue") -> None:
 
 
 def _start_build(app: _AppState) -> None:
-    if app.worker and app.worker.is_alive():
+    if app.build["state"] in ("running", "stopping") or (app.worker and app.worker.is_alive()):
         _log("warn", tr("already_running"))
         return
     if not app.settings.sources:
@@ -321,7 +322,9 @@ def _start_build(app: _AppState) -> None:
     # regardless of the process working directory.
     kwargs["out_dir"] = _out_dir(app.settings)
     _log("info", _bridge.CMD_PREFIX + _command_text(app.settings, kwargs["out_dir"]))
-    app.worker = BuildWorker(kwargs, EVENT_QUEUE)
+    previous = app.worker.snapshot if app.worker else None
+    app.worker = BuildWorker(kwargs, EVENT_QUEUE, previous)
+    app.last_out = None
     app.worker.start()
     app.build = {"state": "running"}
     _push(app)
@@ -351,6 +354,11 @@ def _handle(app: _AppState, ev: "dict | None") -> bool:
     if typ == "stop":
         _stop_build(app)
         return True
+    if typ in ("picked", "dropped", "set_field", "set_list") and ev.get("key") != "language":
+        if app.build["state"] in ("running", "stopping"):
+            return True
+        app.last_out = None
+        app.build = {"state": "idle"}
     if typ == "set_field":
         key = ev.get("key")
         value = ev.get("value")
@@ -380,10 +388,6 @@ def _handle(app: _AppState, ev: "dict | None") -> bool:
         from pytopyx.compilers import W64DEVKIT_URL
 
         webbrowser.open(W64DEVKIT_URL)
-        return True
-    if typ == "run_output":
-        if app.last_out and app.last_out.lower().endswith(".exe"):
-            subprocess.Popen([app.last_out], cwd=os.path.dirname(app.last_out))
         return True
     if typ == "dropped":
         _dropped(app, [str(p) for p in ev.get("paths") or []])

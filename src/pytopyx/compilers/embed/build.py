@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import stat
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -122,6 +123,21 @@ def _skip_libs_hint(errors) -> str:
         "; if a missing C-extension is not needed by your app, pass "
         f"--skip-libs {' --skip-libs '.join(names)}"
     )
+
+
+def _prune_empty(folder: Path) -> None:
+    """Remove empty generated directories bottom-up without following links."""
+    try:
+        attributes = getattr(folder.lstat(), "st_file_attributes", 0)
+        if folder.is_symlink() or attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            return
+        for child in folder.iterdir():
+            if child.is_dir():
+                _prune_empty(child)
+        folder.rmdir()
+    except OSError:
+        # Nonempty, locked or concurrently removed.
+        pass
 
 
 def build_embed(
@@ -327,7 +343,7 @@ def _build_embed(
     _seen_phases: "set[str]" = set()
     _open_phase: "list[Optional[str], float]" = [None, 0.0]
 
-    def _phase(phase: "str", i: "Optional[int]" = None, n: "Optional[int]" = None) -> None:
+    def _phase(phase: "str", i: "Optional[int]" = None, n: "Optional[int]" = None, **details) -> None:
         now = time.monotonic()
         prev, start = _open_phase
         if prev is not None:
@@ -337,7 +353,7 @@ def _build_embed(
             _seen_phases.add(phase)
             _open_phase[0], _open_phase[1] = phase, now
         if progress is not None:
-            progress({"phase": phase, "i": i, "n": n})
+            progress({"phase": phase, "i": i, "n": n, **details})
 
     sources = [Path(s) for s in sources]
     out_dir = Path(out_dir)
@@ -521,6 +537,11 @@ def _build_embed(
         or any(b"__file__" in Path(src).read_bytes() for src in embed_files.values())
     )
 
+    # Report real inputs before adding temporary generated modules.
+    inputs = [*embed_files.values(), *data_dirs, compiler.cc]
+    inputs.extend(path for _, path in lib_plan)
+    inputs.extend(path for _, path in ext_libs)
+
     # --- Generate the assets runtime module (packed --pack-assets builds) ---
     # A small stdlib-only module is embedded next to the app so it can start
     # the HTTP asset server (or extract fallback) at runtime and hand the
@@ -536,6 +557,7 @@ def _build_embed(
         serve_dll = _resolve_native_tool(
             assets_dll, "PYTOPYX_SERVE_DLL", "assetsrv.dll")
         vpkg_dll = _resolve_native_tool(vpk_dll, "PYTOPYX_VPK_DLL", "unvpk.dll")
+        inputs.extend(p for p in (vpk_tool, serve_dll, vpkg_dll) if p)
         asset_stems = sorted({Path(d).name for d in data if Path(d).is_dir()})
         if not vpk_key:
             vpk_key = _auto_generate_key()
@@ -562,7 +584,10 @@ def _build_embed(
     all_pxds: dict = {}
 
     for i, (name, src) in enumerate(embed_files.items(), 1):
-        _phase("translate", i, len(embed_files))
+        if i == 1 and progress is not None:
+            _phase("translate", i, len(embed_files), inputs=list(map(str, inputs)))
+        else:
+            _phase("translate", i, len(embed_files))
         namespace = "/".join(name.split(".")[:-1])
         # Packed assets have no real path; otherwise ``__file__`` is one.
         vroot = ""
@@ -857,6 +882,21 @@ def _build_embed(
             "unpacked --data copies are never written"
         )
 
+    generated = [out_dir / "_libs"] if lib_plan or ext_libs else []
+    if pack_assets:
+        generated.append(resources_dir)
+    else:
+        generated.extend(out_dir / Path(d).name for d in data if Path(d).is_dir())
+    generated.extend(out_dir / name for name in shipped if (out_dir / name).is_dir())
+    original_dirs = [Path(d).resolve() for d in data if Path(d).is_dir()]
+    for folder in generated:
+        if folder.parent != out_dir or folder.name in ("", ".", ".."):
+            continue
+        target = folder.resolve()
+        if any(target.is_relative_to(src) or src.is_relative_to(target) for src in original_dirs):
+            continue
+        _prune_empty(folder)
+
     if mode == "setup":
         if setup_iss is not None:
             custom = Path(setup_iss)
@@ -869,6 +909,7 @@ def _build_embed(
         else:
             if not pack_assets:
                 shipped += [Path(d).name for d in data]
+            shipped = [name for name in shipped if (out_dir / name).exists()]
             _write_installer_script(out_dir, exe_name_full, shipped)
         _run_installer(out_dir)
 

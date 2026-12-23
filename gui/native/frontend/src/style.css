@@ -92,3 +92,18 @@ footer p:not(.bad) { color: var(--muted); }
 .backdrop { position: fixed; inset: 0; background: rgb(0 0 0 / .4); display: grid; place-items: center; }
 .dialog { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 20px; width: 340px; display: grid; gap: 12px; }
 .dialog .buttons { justify-content: flex-end; }
+
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes reveal {
+    from { opacity: 0; transform: translateY(4px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+  .output > h2, .output > table, .dialog, .log[open] .log-lines,
+  .advanced[open] > :not(summary) { animation: reveal 160ms ease-out; }
+  button { transition: background-color 120ms, opacity 120ms, transform 90ms; }
+  button:enabled:active { transform: translateY(1px); }
+  .settings { transition: opacity 150ms; }
+  progress { appearance: none; height: 6px; }
+  progress::-webkit-progress-bar { background: var(--line); border-radius: 4px; overflow: hidden; }
+  progress::-webkit-progress-value { background: var(--accent); transition: width 180ms ease-out; }
+}

@@ -531,6 +531,9 @@ def test_worker_single_file_modes(tmp_path, mode):
     assert done, seen
     assert Path(done[0][1]).is_file()
     assert Path(done[0][1]).suffix == "." + mode
+    repeat = BuildWorker(kwargs, queue.Queue(), worker.snapshot)
+    repeat.run()
+    assert repeat.unchanged
 
 
 @pytest.mark.parametrize("fields", [
@@ -590,3 +593,81 @@ def test_window_texts_exist_in_both_languages():
     for page in [*src.glob("*.svelte"), src / "files.js"]:
         used |= set(re.findall(r"""\bt\("(\w+)"[,)]""", page.read_text(encoding="utf-8")))
     assert used == defined
+
+
+def test_repeat_translation(tmp_path):
+    import queue
+    from pytopyx_gui.backend import BuildWorker
+
+    main = tmp_path / "demo.py"
+    main.write_text("print(1)")
+    settings = dict(sources=[str(main)], out_dir=str(tmp_path / "dist"), mode="pyx")
+
+    def build(previous=None):
+        events = queue.Queue()
+        worker = BuildWorker(settings, events, previous)
+        worker.run()
+        assert list(events.queue)[-1][0] == "done", list(events.queue)
+        return worker
+
+    first = build()
+    second = build(first.snapshot)
+    assert second.unchanged
+    Path(second.snapshot["out"]).unlink()
+    third = build(second.snapshot)
+    assert not third.unchanged
+    modified = main.stat().st_mtime_ns
+    main.write_text("print(2)")
+    os.utime(main, ns=(modified, modified))
+    fourth = build(third.snapshot)
+    assert not fourth.unchanged
+    settings["exact"] = True
+    assert not build(fourth.snapshot).unchanged
+    settings["cache"] = False
+    assert build().snapshot is None
+
+
+def test_repeat_embed_and_empty_folders(tmp_path):
+    import queue
+    from pytopyx.compilers import discover_compilers
+    from pytopyx_gui.backend import BuildWorker
+
+    if not discover_compilers():
+        pytest.skip("no compiler")
+    main = tmp_path / "main.py"
+    main.write_text("import helper\nprint(helper.x)")
+    helper = tmp_path / "helper.py"
+    helper.write_text("x = 1")
+    data = tmp_path / "assets"
+    empty = data / "empty" / "nested"
+    empty.mkdir(parents=True)
+    resource = data / "file.txt"
+    resource.write_text("hello")
+    out = tmp_path / "dist"
+    untouched = out / "unrelated"
+    untouched.mkdir(parents=True)
+    settings = dict(sources=[str(main)], data=[str(data)], out_dir=str(out),
+                    mode="dir", auto=True, standalone=False)
+
+    def build(previous=None):
+        events = queue.Queue()
+        worker = BuildWorker(settings, events, previous)
+        worker.run()
+        assert list(events.queue)[-1][0] == "done", list(events.queue)
+        return worker
+
+    first = build()
+    assert empty.is_dir() and untouched.is_dir()
+    assert not (out / "assets" / "empty").exists()
+    assert (out / "assets" / "file.txt").is_file()
+    assert build(first.snapshot).unchanged
+    helper.write_text("x = 22")
+    second = build(first.snapshot)
+    assert not second.unchanged
+    resource.write_text("changed")
+    third = build(second.snapshot)
+    assert not third.unchanged
+    assert (out / "assets" / "file.txt").read_text() == "changed"
+    assert build(third.snapshot).unchanged
+    (out / "assets" / "file.txt").unlink()
+    assert not build(third.snapshot).unchanged

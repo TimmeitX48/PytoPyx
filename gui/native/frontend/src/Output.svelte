@@ -7,7 +7,6 @@
   let follow = true;
   $: files = outputFiles($cfg, $env, $t);
   $: running = $build.state === "running" || $build.state === "stopping";
-  $: isExe = /\.exe$/i.test($build.out || "") && $cfg.mode !== "setup";
   $: missing = missingLibs($build.error);
 
   function missingLibs(error) {
@@ -45,11 +44,10 @@
     {/if}
   {:else}
     {#if $build.state === "done"}
-      <h2 class="ok">{$t("done")}</h2>
+      <h2 class="ok">{$build.unchanged ? $t("unchanged") : $t("done")}</h2>
       <p class="selectable">{$build.out}</p>
       <div class="buttons">
         <button on:click={() => send({ type: "open_output" })}>{$t("open_folder")}</button>
-        {#if isExe}<button on:click={() => send({ type: "run_output" })}>{$t("run")}</button>{/if}
       </div>
       {#if $cfg.mode === "dir"}
         <p class="muted">{$t("keep_together", { name: base($build.out) })}</p>

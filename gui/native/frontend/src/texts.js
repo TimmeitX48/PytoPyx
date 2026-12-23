@@ -67,7 +67,7 @@ const TEXTS = {
   progress: ["Ход сборки", "Build progress"],
   done: ["Сборка завершена", "Build completed"],
   open_folder: ["Открыть каталог", "Open folder"],
-  run: ["Запустить", "Run"],
+  unchanged: ["Изменений нет, сборка актуальна", "No changes, build is up to date"],
   keep_together: [
     "Для работы {name} необходимы все файлы из этого каталога.",
     "{name} requires all the files in this folder.",
