@@ -7,4 +7,4 @@ Versioning policy: bump ``0.0.*`` for a patch, ``0.*.0`` for a minor change,
 and ``x.0.0`` for a major release, every time anything user-visible changes.
 """
 
-__version__ = "2.1.1"
+__version__ = "2.2.1"
