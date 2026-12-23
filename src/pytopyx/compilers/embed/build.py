@@ -51,7 +51,7 @@ from .pack import (
     _set_hidden_attributes,
     _sha256_file,
 )
-from .runtime import external_dlls, ship_python_runtime, ship_tcl, ship_vc_runtime
+from .runtime import external_dlls, ship_python_runtime, ship_tcl, ship_vc_runtime, without_stdlib
 from .inno import _INNO_FILES, _resolve_iscc, _run_installer
 from ..toolkit import _check_reserved, _work_dir, _write_pxd_deps
 from ...depgraph import DependencyGraph, module_name
@@ -798,6 +798,7 @@ def _build_embed(
     shipped: "list[str]" = []
     if sys.platform == "win32":
         shipped += ship_vc_runtime(out_dir, py)
+    has_libs = bool(lib_plan or ext_libs)
     stdlib = next((d for d in sys_dirs if (Path(d) / "os.py").is_file()), None)
     if standalone and auto and stdlib is None:
         print("PyToPyX embed: no standard library sources found; the exe will "
@@ -805,6 +806,8 @@ def _build_embed(
     if standalone and auto and stdlib is not None and sys.platform == "win32":
         _phase("runtime")
         shipped += ship_python_runtime(out_dir, py, Path(stdlib), cache=cache)
+        lib_plan, data_dirs = without_stdlib(
+            out_dir / f"{py.pyname}.zip", Path(stdlib), lib_plan, data_dirs)
         if any(name == "_tkinter" for name, _ in ext_libs) and ship_tcl(out_dir, py):
             shipped.append("tcl")
     else:
@@ -824,7 +827,7 @@ def _build_embed(
     # Ship the auto-collected pure-Python libraries as bytecode and any
     # C extensions natively (with their native DLL dependencies), reproducing
     # their package layout under _libs/.
-    if lib_plan or ext_libs:
+    if has_libs:
         _phase("ship")
         libs_dir = out_dir / "_libs"
         if libs_dir.exists():
@@ -944,7 +947,7 @@ def _build_embed(
             "unpacked --data copies are never written"
         )
 
-    generated = [out_dir / "_libs"] if lib_plan or ext_libs else []
+    generated = [out_dir / "_libs"] if has_libs else []
     if pack_assets:
         generated.append(resources_dir)
     else:

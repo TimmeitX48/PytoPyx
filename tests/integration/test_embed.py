@@ -184,20 +184,21 @@ class TestEmbedDir:
         assert dll is not None, "python DLL should be copied in dir mode"
 
     def test_auto_collects_pure_lib_into_libs_dir(self, tmp_path):
-        # auto-mode should discover the stdlib `json` import and ship it as
-        # bytecode under _libs/, keeping the exe runnable standalone.
+        # auto-mode discovers the stdlib `json` import.  It is shipped once:
+        # in the zip, or under _libs/ in a build without the zip.
         (tmp_path / "app.py").write_text(
             "import json\ndef main():\n    print('ok')\nmain()\n",
             encoding="utf-8",
         )
-        exe = build_embed([tmp_path / "app.py"], out_dir=tmp_path / "d")
-        assert exe.is_file()
         libs = tmp_path / "d" / "_libs" / "json" / "__init__.pyc"
-        assert libs.is_file(), "auto-collected stdlib should be under _libs/"
-
-        result = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
-        assert result.returncode == 0, result.stderr
-        assert "ok" in result.stdout
+        for standalone in (False, True):
+            exe = build_embed([tmp_path / "app.py"], out_dir=tmp_path / "d",
+                              standalone=standalone)
+            assert libs.is_file() is not standalone
+            result = subprocess.run(
+                [str(exe)], capture_output=True, text=True, timeout=60)
+            assert result.returncode == 0, result.stderr
+            assert "ok" in result.stdout
 
     def test_no_auto_ships_nothing(self, tmp_path):
         # --no-auto only embeds the explicit sources and copies no libraries.
@@ -449,6 +450,9 @@ def test_exe_needs_no_installed_python(tmp_path):
     exe = build_embed([app], out_dir=dist)
     for name in ("python*._pth", "python*.zip", "vcruntime140.dll"):
         assert list(dist.glob(name)), name
+    # The standard library is in the zip and nowhere else.
+    assert (dist / "_libs" / "_sqlite3.pyd").is_file()
+    assert not list((dist / "_libs").rglob("*.pyc"))
     elsewhere = tmp_path / "cwd"
     elsewhere.mkdir()
     env = {"SYSTEMROOT": os.environ["SYSTEMROOT"], "PATH": r"C:\Windows\System32"}

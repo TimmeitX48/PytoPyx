@@ -76,6 +76,23 @@ def ship_python_runtime(
     return [archive.name, pth.name]
 
 
+def without_stdlib(
+    archive: Path, stdlib: Path, plan: "List[Tuple[Path, Path]]",
+    data_dirs: "List[Path]",
+) -> "Tuple[List[Tuple[Path, Path]], List[Path]]":
+    """Drop from the ``_libs`` *plan* and *data_dirs* what *archive*, which
+    comes first in ``sys.path``, already provides."""
+    with zipfile.ZipFile(archive) as z:
+        names = set(z.namelist())
+
+    def archived(src: Path) -> bool:
+        return (src.is_relative_to(stdlib)
+                and src.relative_to(stdlib).as_posix() + "c" in names)
+
+    return ([item for item in plan if not archived(item[1])],
+            [d for d in data_dirs if not archived(d / "__init__.py")])
+
+
 def ship_vc_runtime(out_dir: Path, py: PythonEnv) -> List[str]:
     """python312.dll needs these; Windows itself does not include them."""
     folders = [py.base, Path(os.environ.get("SYSTEMROOT", r"C:\Windows"), "System32")]

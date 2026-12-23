@@ -319,7 +319,8 @@ python -m pytopyx embed demo/json-viewer/run.py -o dist \
 
 * **Ваши модули** → переводятся Cython и **встраиваются в exe**.
 * **Чисто-Python библиотеки** (stdlib и сторонние, например `json`, `flask`,
-  pure-части `tkinter`) → копируются байткодом `.pyc` в `dist\_libs\`,
+  pure-части `tkinter`) → копируются байткодом `.pyc` в `dist\_libs\`
+  (модули стандартной библиотеки только если нет `python312.zip`),
   воспроизводя структуру пакета.
 * **C-расширения** (`numpy`, `sqlite3`, `_socket`, …) → `.pyd`/`.so`
   копируются нативно в `dist\_libs\`.

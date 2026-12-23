@@ -314,7 +314,8 @@ standalone from its folder:
 
 * **Your own modules** → translated with Cython and **embedded into the exe**.
 * **Pure-Python libraries** (stdlib + third-party, e.g. `json`, `flask`,
-  `tkinter`'s pure parts) → copied as bytecode `.pyc` under `dist\_libs\`,
+  `tkinter`'s pure parts) → copied as bytecode `.pyc` under `dist\_libs\`
+  (standard library modules only when there is no `python312.zip`),
   reproducing each package's layout.
 * **C extensions** (`numpy`, `sqlite3`, `_socket`, …) → the `.pyd`/`.so` is
   copied natively into `dist\_libs\`.
