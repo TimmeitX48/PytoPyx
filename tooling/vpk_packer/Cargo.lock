@@ -872,7 +872,6 @@ name = "vpkpack"
 version = "0.2.0"
 dependencies = [
  "vpk_packer",
- "walkdir",
 ]
 
 [[package]]

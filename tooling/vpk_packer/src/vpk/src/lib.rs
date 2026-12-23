@@ -16,25 +16,24 @@
 //!   -2  ERR_UTF8   non-UTF-8 path / entry name
 //!   -3  ERR_DIR    input is not a readable directory
 //!   -8  ERR_IO     read / write failure
-//!   -13 ERR_PACK   pack (rng) failure before writing
+//!   -13 ERR_PACK   compression or rng failure before writing
+//!   -14 ERR_SIZE   a file is 2 GB or larger, or its name is too long
 //!   -99 ERR_PANIC  unexpected panic during the call
 
 use std::cell::Cell;
 use std::ffi::CStr;
-use std::fs::File;
-use std::io::Read;
 use std::os::raw::{c_char, c_uint};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 
-use unvpk::pack;
-use walkdir::WalkDir;
+use unvpk::pack::{self, PackError};
 
 const ERR_ARG: i32 = -1;
 const ERR_UTF8: i32 = -2;
 const ERR_DIR: i32 = -3;
 const ERR_IO: i32 = -8;
 const ERR_PACK: i32 = -13;
+const ERR_SIZE: i32 = -14;
 const ERR_PANIC: i32 = -99;
 
 const API_VERSION: i32 = 0x300;
@@ -61,32 +60,14 @@ fn cstr_to_path(ptr: *const c_char) -> Result<PathBuf, i32> {
     Ok(PathBuf::from(s))
 }
 
-/// Walk *input_dir* (sorted, following links) and read every file, returning
-/// entries keyed by their `/`-normalized path relative to the folder root.
-fn collect_entries(input_dir: &Path) -> Result<Vec<(String, Vec<u8>)>, i32> {
-    if !input_dir.is_dir() {
-        return Err(ERR_DIR);
+fn pack_code(e: PackError) -> i32 {
+    match e {
+        PackError::Dir => ERR_DIR,
+        PackError::Utf8(_) => ERR_UTF8,
+        PackError::Io(_) => ERR_IO,
+        PackError::Size(_) => ERR_SIZE,
+        PackError::Other(_) => ERR_PACK,
     }
-    let mut entries = Vec::new();
-    for entry in WalkDir::new(input_dir)
-        .follow_links(true)
-        .sort_by_file_name()
-        .into_iter()
-        .filter_map(|e| e.ok())
-        .filter(|e| e.file_type().is_file())
-    {
-        let path = entry.path();
-        let rel = path
-            .strip_prefix(input_dir)
-            .map_err(|_| ERR_IO)?
-            .to_str()
-            .ok_or(ERR_UTF8)?
-            .replace('\\', "/");
-        let mut raw = Vec::new();
-        File::open(path).map_err(|_| ERR_IO)?.read_to_end(&mut raw).map_err(|_| ERR_IO)?;
-        entries.push((rel, raw));
-    }
-    Ok(entries)
 }
 
 fn pack_inner(
@@ -98,9 +79,8 @@ fn pack_inner(
     if !(MIN_LEVEL..=MAX_LEVEL).contains(&level) {
         return Err(ERR_ARG);
     }
-    let entries = collect_entries(input_dir)?;
-    let (records, keyed) =
-        pack::pack_records(entries, level, key, None).map_err(|_| ERR_PACK)?;
+    let files = pack::list_files(input_dir).map_err(pack_code)?;
+    let (records, keyed) = pack::pack_files(&files, level, key, None).map_err(pack_code)?;
     match &keyed {
         Some((salt, k, ke)) => {
             pack::write_v3_inner(&records, output_path, *salt, k, ke).map_err(|_| ERR_IO)
@@ -156,4 +136,57 @@ pub extern "C" fn vpk_error_code() -> i32 {
 #[no_mangle]
 pub extern "C" fn vpk_version() -> i32 {
     API_VERSION
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::CString;
+    use std::fs;
+    use std::os::windows::fs::OpenOptionsExt;
+
+    fn tmp_dir(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("vpk_test_{}_{}", std::process::id(), tag));
+        fs::create_dir_all(d.join("in/sub")).unwrap();
+        for i in 0..40 {
+            fs::write(d.join(format!("in/sub/{:02}.txt", i)), format!("file {}", i).repeat(i)).unwrap();
+        }
+        d
+    }
+
+    fn pack(dir: &Path, level: i32) -> i32 {
+        let input = CString::new(dir.join("in").to_str().unwrap()).unwrap();
+        let output = CString::new(dir.join("out.pak").to_str().unwrap()).unwrap();
+        vpk_pack(input.as_ptr(), output.as_ptr(), b"key".as_ptr(), 3, level)
+    }
+
+    #[test]
+    fn packs_folder_in_name_order() {
+        let d = tmp_dir("order");
+        assert_eq!(pack(&d, 3), 0);
+        let index = unvpk::read_index(&d.join("out.pak"), Some(b"key")).unwrap();
+        let names: Vec<_> = index.entries.iter().map(|e| String::from_utf8(e.name.clone()).unwrap()).collect();
+        let expected: Vec<_> = (0..40).map(|i| format!("sub/{:02}.txt", i)).collect();
+        assert_eq!(names, expected);
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn unreadable_file_fails_the_pack() {
+        let d = tmp_dir("locked");
+        fs::write(d.join("out.pak"), b"old").unwrap();
+        let locked = fs::OpenOptions::new().read(true).share_mode(0).open(d.join("in/sub/05.txt")).unwrap();
+        assert_eq!(pack(&d, 3), ERR_IO);
+        assert_eq!(fs::read(d.join("out.pak")).unwrap(), b"old");
+        drop(locked);
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn bad_arguments() {
+        let d = tmp_dir("args");
+        assert_eq!(pack(&d, 0), ERR_ARG);
+        assert_eq!(pack(&d.join("missing"), 3), ERR_DIR);
+        fs::remove_dir_all(&d).unwrap();
+    }
 }

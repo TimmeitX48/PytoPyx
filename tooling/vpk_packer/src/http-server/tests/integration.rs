@@ -31,6 +31,7 @@ fn build_pak(dir: &Path, pak_name: &str, entries: Vec<(String, Vec<u8>)>, key: O
         Some((salt, k, ke)) => unvpk::pack::write_v3(&records, &out, *salt, k, ke),
         None => unvpk::pack::write_v1(&records, &out),
     }
+    .unwrap();
 }
 
 struct ServerGuard {
@@ -414,4 +415,22 @@ fn percent_and_concurrency() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-
+#[test]
+fn content_types_for_web_files() {
+    let _g = SERIAL.lock().unwrap();
+    let dir = tmp_dir("mime");
+    let types = [
+        ("a.mjs", "text/javascript"),
+        ("a.wasm", "application/wasm"),
+        ("a.avif", "image/avif"),
+        ("a.mp4", "video/mp4"),
+        ("a.webm", "video/webm"),
+    ];
+    let entries = types.iter().map(|(n, _)| (format!("web/{}", n), b"x".to_vec())).collect();
+    build_pak(&dir, "web", entries, None);
+    let guard = ServerGuard::start_ok(&dir, None);
+    for (name, expected) in types {
+        let r = get(&guard.url(&format!("/web/{}", name))).unwrap();
+        assert_eq!(r.header("Content-Type").unwrap(), expected);
+    }
+}

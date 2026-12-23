@@ -53,6 +53,7 @@ error_names = {
     -10: "ERR_NOT_FOUND",
     -11: "ERR_BUFFER",
     -12: "ERR_STALE",
+    -14: "ERR_SIZE",
     -99: "ERR_PANIC",
 }
 

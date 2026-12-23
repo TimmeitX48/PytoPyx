@@ -18,6 +18,7 @@ _ERR_NAMES = {
     -3: "ERR_DIR",
     -8: "ERR_IO",
     -13: "ERR_PACK",
+    -14: "ERR_SIZE",
     -99: "ERR_PANIC",
 }
 

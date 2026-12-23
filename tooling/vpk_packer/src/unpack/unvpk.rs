@@ -17,12 +17,12 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::ffi::CStr;
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::os::raw::{c_char, c_void};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use sha2::{Digest, Sha256};
 
@@ -36,25 +36,33 @@ use vm::gpak_guard_v3;
 
 const ERR_ARG: i32 = -1;
 const ERR_UTF8: i32 = -2;
-const ERR_OPEN: i32 = -3;
-const ERR_BAD_MAGIC: i32 = -4;
-const ERR_VERSION: i32 = -5;
-const ERR_NEEDS_KEY: i32 = -6;
-const ERR_KEY: i32 = -7;
-const ERR_IO: i32 = -8;
+pub const ERR_OPEN: i32 = -3;
+pub const ERR_BAD_MAGIC: i32 = -4;
+pub const ERR_VERSION: i32 = -5;
+pub const ERR_NEEDS_KEY: i32 = -6;
+pub const ERR_KEY: i32 = -7;
+pub const ERR_IO: i32 = -8;
 const ERR_ZSTD: i32 = -9;
 const ERR_NOT_FOUND: i32 = -10;
 const ERR_BUFFER: i32 = -11;
 const ERR_STALE: i32 = -12;
+const ERR_SIZE: i32 = -14;
 const ERR_PANIC: i32 = -99;
 
 struct OpenArchive {
     file: Mutex<File>,
     entries: Vec<Entry>,
+    by_name: HashMap<Vec<u8>, usize>,
     key: Option<[u8; 32]>,
 }
 
-static REGISTRY: Mutex<Option<HashMap<u64, OpenArchive>>> = Mutex::new(None);
+impl OpenArchive {
+    fn find(&self, name: &[u8]) -> Result<&Entry, i32> {
+        self.by_name.get(name).map(|&i| &self.entries[i]).ok_or(ERR_NOT_FOUND)
+    }
+}
+
+static REGISTRY: Mutex<Option<HashMap<u64, Arc<OpenArchive>>>> = Mutex::new(None);
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 thread_local! {
@@ -69,8 +77,26 @@ fn get_code() -> i32 {
     LAST_CODE.with(|c| c.get())
 }
 
-fn registry() -> std::sync::MutexGuard<'static, Option<HashMap<u64, OpenArchive>>> {
+fn registry() -> std::sync::MutexGuard<'static, Option<HashMap<u64, Arc<OpenArchive>>>> {
     REGISTRY.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+fn archive(handle: u64) -> Result<Arc<OpenArchive>, i32> {
+    registry().as_ref().and_then(|m| m.get(&handle)).cloned().ok_or(ERR_STALE)
+}
+
+/// A corrupt size must not abort the process, so allocation can fail.
+fn alloc(size: usize) -> Result<Vec<u8>, i32> {
+    let mut v = Vec::new();
+    v.try_reserve_exact(size).map_err(|_| ERR_SIZE)?;
+    Ok(v)
+}
+
+fn index_error(e: V2Err) -> i32 {
+    match e {
+        V2Err::Io(_) => ERR_IO,
+        V2Err::NameUtf8 | V2Err::Mac => ERR_KEY,
+    }
 }
 
 fn cstr_bytes(ptr: *const c_char) -> Result<Vec<u8>, i32> {
@@ -89,10 +115,18 @@ unsafe fn key_slice<'a>(key: *const u8, key_len: u32) -> Option<&'a [u8]> {
     }
 }
 
-fn open_inner(path: *const c_char, key: *const u8, key_len: u32) -> Result<u64, i32> {
-    let path = cstr_bytes(path)?;
-    let path = std::str::from_utf8(&path).map_err(|_| ERR_UTF8)?;
-    let mut f = File::open(Path::new(path)).map_err(|_| ERR_OPEN)?;
+pub struct Index {
+    pub version: u32,
+    pub entries: Vec<Entry>,
+    file: File,
+    key: Option<[u8; 32]>,
+}
+
+/// Opens an archive and reads its index; `Err` is an `ERR_*` code.
+pub fn read_index(path: &Path, key: Option<&[u8]>) -> Result<Index, i32> {
+    let file = File::open(path).map_err(|_| ERR_OPEN)?;
+    let file_len = file.metadata().map_err(|_| ERR_IO)?.len();
+    let mut f = BufReader::new(file);
 
     let mut magic = [0u8; 4];
     f.read_exact(&mut magic).map_err(|_| ERR_IO)?;
@@ -103,6 +137,7 @@ fn open_inner(path: *const c_char, key: *const u8, key_len: u32) -> Result<u64, 
             return Err(ERR_VERSION);
         }
         let count = read_u32(&mut f).map_err(|_| ERR_IO)?;
+        check_count(count, MIN_ENTRY_V1, file_len).map_err(|_| ERR_IO)?;
         let mut entries = Vec::with_capacity(count as usize);
         for _ in 0..count {
             let nl = read_u16(&mut f).map_err(|_| ERR_IO)? as usize;
@@ -116,7 +151,7 @@ fn open_inner(path: *const c_char, key: *const u8, key_len: u32) -> Result<u64, 
         }
         (entries, None)
     } else if version == VERSION_V2 {
-        let key_bytes = unsafe { key_slice(key, key_len) }.ok_or(ERR_NEEDS_KEY)?;
+        let key_bytes = key.ok_or(ERR_NEEDS_KEY)?;
         let mut salt = [0u8; 8];
         f.read_exact(&mut salt).map_err(|_| ERR_IO)?;
         let count = read_u32(&mut f).map_err(|_| ERR_IO)?;
@@ -139,10 +174,11 @@ fn open_inner(path: *const c_char, key: *const u8, key_len: u32) -> Result<u64, 
         header_disk.extend_from_slice(&flags.to_le_bytes());
 
         let entries =
-            read_v2_index(&mut f, key_bytes, salt, &header_disk, count).map_err(|_| ERR_KEY)?;
+            read_v2_index(&mut f, key_bytes, salt, &header_disk, count, file_len)
+                .map_err(index_error)?;
         (entries, Some(k))
     } else if version == VERSION_V3 {
-        let key_bytes = unsafe { key_slice(key, key_len) }.ok_or(ERR_NEEDS_KEY)?;
+        let key_bytes = key.ok_or(ERR_NEEDS_KEY)?;
         let mut salt = [0u8; 16];
         f.read_exact(&mut salt).map_err(|_| ERR_IO)?;
         let count_masked = read_u32(&mut f).map_err(|_| ERR_IO)?;
@@ -172,17 +208,39 @@ fn open_inner(path: *const c_char, key: *const u8, key_len: u32) -> Result<u64, 
         header_disk.extend_from_slice(&pad.to_le_bytes());
 
         let entries =
-            read_v3_index(&mut f, key_bytes, salt, &header_disk, count).map_err(|_| ERR_KEY)?;
+            read_v3_index(&mut f, key_bytes, salt, &header_disk, count, file_len)
+                .map_err(index_error)?;
         (entries, Some(k))
     } else {
         return Err(ERR_BAD_MAGIC);
     };
 
+    // Blobs past the end of the file: the archive is truncated.
+    if entries.iter().any(|e| e.offset.checked_add(e.disk).map_or(true, |end| end > file_len)) {
+        return Err(ERR_IO);
+    }
+    Ok(Index { version, entries, file: f.into_inner(), key: k })
+}
+
+fn open_inner(path: *const c_char, key: *const u8, key_len: u32) -> Result<u64, i32> {
+    let path = cstr_bytes(path)?;
+    let path = std::str::from_utf8(&path).map_err(|_| ERR_UTF8)?;
+    let index = read_index(Path::new(path), unsafe { key_slice(key, key_len) })?;
+    let mut by_name = HashMap::with_capacity(index.entries.len());
+    for (i, e) in index.entries.iter().enumerate() {
+        by_name.entry(e.name.clone()).or_insert(i);
+    }
+
     let mut reg = registry();
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     reg.get_or_insert_default().insert(
         id,
-        OpenArchive { file: Mutex::new(f), entries, key: k },
+        Arc::new(OpenArchive {
+            file: Mutex::new(index.file),
+            entries: index.entries,
+            by_name,
+            key: index.key,
+        }),
     );
     Ok(id)
 }
@@ -193,14 +251,23 @@ fn read_inner(handle: u64, name: *const c_char, dst: *mut u8, cap: usize) -> Res
     }
     let name = cstr_bytes(name)?;
 
-    let reg = registry();
-    let arc = reg.as_ref().and_then(|m| m.get(&handle)).ok_or(ERR_STALE)?;
-    let entry = arc.entries.iter().find(|e| e.name == name).ok_or(ERR_NOT_FOUND)?;
+    let arc = archive(handle)?;
+    let entry = arc.find(&name)?;
+    if entry.orig > MAX_FILE_SIZE {
+        return Err(ERR_SIZE);
+    }
+    let orig = entry.orig as usize;
+    if orig > cap {
+        return Err(ERR_BUFFER);
+    }
 
-    let mut f = arc.file.lock().unwrap_or_else(|p| p.into_inner());
-    f.seek(SeekFrom::Start(entry.offset)).map_err(|_| ERR_IO)?;
-    let mut blob = vec![0u8; entry.disk as usize];
-    f.read_exact(&mut blob).map_err(|_| ERR_IO)?;
+    let mut blob = alloc(entry.disk as usize)?;
+    blob.resize(entry.disk as usize, 0);
+    {
+        let mut f = arc.file.lock().unwrap_or_else(|p| p.into_inner());
+        f.seek(SeekFrom::Start(entry.offset)).map_err(|_| ERR_IO)?;
+        f.read_exact(&mut blob).map_err(|_| ERR_IO)?;
+    }
 
     let compressed = match (arc.key, entry.nonce) {
         (Some(k), Some(nonce)) => {
@@ -210,9 +277,12 @@ fn read_inner(handle: u64, name: *const c_char, dst: *mut u8, cap: usize) -> Res
         _ => return Err(ERR_KEY),
     };
 
-    let raw = zstd::bulk::decompress(&compressed, entry.orig as usize).map_err(|_| ERR_ZSTD)?;
-    if raw.len() > cap {
-        return Err(ERR_BUFFER);
+    let mut raw = alloc(orig)?;
+    zstd::bulk::Decompressor::new()
+        .and_then(|mut d| d.decompress_to_buffer(&compressed, &mut raw))
+        .map_err(|_| ERR_ZSTD)?;
+    if raw.len() != orig {
+        return Err(ERR_ZSTD);
     }
     if !dst.is_null() && !raw.is_empty() {
         unsafe {
@@ -227,9 +297,8 @@ fn stat_inner(handle: u64, name: *const c_char, out: *mut u64) -> Result<(), i32
         return Err(ERR_ARG);
     }
     let name = cstr_bytes(name)?;
-    let reg = registry();
-    let arc = reg.as_ref().and_then(|m| m.get(&handle)).ok_or(ERR_STALE)?;
-    let entry = arc.entries.iter().find(|e| e.name == name).ok_or(ERR_NOT_FOUND)?;
+    let arc = archive(handle)?;
+    let entry = arc.find(&name)?;
     unsafe {
         *out = entry.orig;
     }
@@ -242,13 +311,9 @@ fn list_inner(
     ctx: *mut c_void,
 ) -> Result<(), i32> {
     let cb = cb.ok_or(ERR_ARG)?;
-    let names: Vec<Vec<u8>> = {
-        let reg = registry();
-        let arc = reg.as_ref().and_then(|m| m.get(&handle)).ok_or(ERR_STALE)?;
-        arc.entries.iter().map(|e| e.name.clone()).collect()
-    };
-    for nb in names {
-        let cs = std::ffi::CString::new(nb).map_err(|_| ERR_UTF8)?;
+    let arc = archive(handle)?;
+    for e in &arc.entries {
+        let cs = std::ffi::CString::new(e.name.as_slice()).map_err(|_| ERR_UTF8)?;
         cb(cs.as_ptr(), ctx);
     }
     Ok(())
@@ -498,7 +563,6 @@ pub extern "C" fn unvpk_keybuf(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::BufReader;
 
     fn tmp_pak(tag: &str) -> std::path::PathBuf {
         let p = std::env::temp_dir().join(format!("unvpk_test_{}_{}.pak", std::process::id(), tag));
@@ -656,5 +720,105 @@ mod tests {
         assert_eq!(keybuf_inner(s.as_ptr(), s.as_ptr(), std::ptr::null(), 16, out.as_mut_ptr()), Err(ERR_ARG));
         assert_eq!(keybuf_inner(s.as_ptr(), s.as_ptr(), s.as_ptr(), 16, std::ptr::null_mut()), Err(ERR_ARG));
         assert_eq!(keybuf_inner(s.as_ptr(), s.as_ptr(), s.as_ptr(), 0, out.as_mut_ptr()), Err(ERR_ARG));
+    }
+
+    fn write_pak(p: &Path, key: Option<&[u8]>) {
+        let (records, keyed) = pack::pack_records(roundtrip_files(), 9, key, None).unwrap();
+        match keyed {
+            Some((salt, k, ke)) => pack::write_v3_inner(&records, p, salt, &k, &ke).unwrap(),
+            None => pack::write_v1_inner(&records, p).unwrap(),
+        }
+    }
+
+    fn open(p: &Path, key: Option<&[u8]>) -> Result<u64, i32> {
+        let cs = std::ffi::CString::new(p.to_str().unwrap()).unwrap();
+        let (kp, kl) = key.map_or((std::ptr::null(), 0), |k| (k.as_ptr(), k.len() as u32));
+        open_inner(cs.as_ptr(), kp, kl)
+    }
+
+    #[test]
+    fn truncated_archive_is_io_error() {
+        for (tag, key) in [("cut_v1", None), ("cut_v3", Some(&b"key"[..]))] {
+            let p = tmp_pak(tag);
+            write_pak(&p, key);
+            let full = std::fs::read(&p).unwrap();
+            for len in [6, 20, 60, full.len() - 1] {
+                std::fs::write(&p, &full[..len]).unwrap();
+                assert_eq!(open(&p, key), Err(ERR_IO), "{} cut to {}", tag, len);
+            }
+            std::fs::remove_file(&p).unwrap();
+        }
+    }
+
+    #[test]
+    fn huge_count_is_rejected() {
+        let p = tmp_pak("count");
+        write_pak(&p, None);
+        let mut data = std::fs::read(&p).unwrap();
+        data[8..12].fill(0xFF);
+        std::fs::write(&p, &data).unwrap();
+        assert_eq!(open(&p, None), Err(ERR_IO));
+        std::fs::remove_file(&p).unwrap();
+    }
+
+    #[test]
+    fn bad_sizes_are_rejected() {
+        let p = tmp_pak("sizes");
+        write_pak(&p, None);
+        let good = std::fs::read(&p).unwrap();
+        // First record: 2B length, "a.txt", 8B offset, 8B disk, 8B orig.
+        let disk = HEADER_V1 + 2 + 5 + 8;
+        let name = std::ffi::CString::new("a.txt").unwrap();
+        let mut dst = [0u8; 64];
+
+        let mut data = good.clone();
+        data[disk..disk + 8].fill(0xFF);
+        std::fs::write(&p, &data).unwrap();
+        assert_eq!(open(&p, None), Err(ERR_IO));
+
+        for (orig, code) in [(u64::MAX, ERR_SIZE), (1 << 31, ERR_SIZE), (65, ERR_BUFFER), (20, ERR_ZSTD), (3, ERR_ZSTD)] {
+            let mut data = good.clone();
+            data[disk + 8..disk + 16].copy_from_slice(&orig.to_le_bytes());
+            std::fs::write(&p, &data).unwrap();
+            let id = open(&p, None).unwrap();
+            assert_eq!(read_inner(id, name.as_ptr(), dst.as_mut_ptr(), dst.len()), Err(code), "orig {}", orig);
+            close_inner(id).unwrap();
+        }
+        std::fs::remove_file(&p).unwrap();
+    }
+
+    #[test]
+    fn reads_from_many_threads() {
+        let p = tmp_pak("threads");
+        write_pak(&p, Some(b"key"));
+        let id = open(&p, Some(b"key")).unwrap();
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| {
+                    for _ in 0..50 {
+                        for (name, data) in roundtrip_files() {
+                            let cs = std::ffi::CString::new(name).unwrap();
+                            let mut dst = vec![0u8; data.len()];
+                            assert_eq!(read_inner(id, cs.as_ptr(), dst.as_mut_ptr(), dst.len()), Ok(data.len()));
+                            assert_eq!(dst, data);
+                        }
+                    }
+                });
+            }
+        });
+        close_inner(id).unwrap();
+        std::fs::remove_file(&p).unwrap();
+    }
+
+    #[test]
+    fn failed_write_keeps_old_archive() {
+        let dir = std::env::temp_dir().join(format!("unvpk_test_{}_write", std::process::id()));
+        // The target is a non-empty folder, so the final rename fails.
+        let target = dir.join("out.pak");
+        std::fs::create_dir_all(target.join("inner")).unwrap();
+        assert!(pack::write_v1_inner(&[], &target).is_err());
+        assert!(target.join("inner").is_dir());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "temporary file left behind");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

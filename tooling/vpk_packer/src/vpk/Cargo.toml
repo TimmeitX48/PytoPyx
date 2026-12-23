@@ -11,7 +11,6 @@ path = "src/lib.rs"
 
 [dependencies]
 unvpk = { package = "vpk_packer", path = "../..", default-features = false }
-walkdir = "2"
 
 [profile.release]
 opt-level = 3

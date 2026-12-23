@@ -28,6 +28,11 @@ pub const SALT_V3: usize = 16;
 pub const NONCE_LEN: usize = 12;
 pub const TAG_LEN: usize = 16;
 pub const FLAG_ENCRYPTED: u32 = 1;
+/// Smallest index records (empty name): used to reject a bogus entry count.
+pub const MIN_ENTRY_V1: u64 = 26;
+pub const MIN_ENTRY_KEYED: u64 = 38;
+/// `unvpk_read` returns the size as `i32`.
+pub const MAX_FILE_SIZE: u64 = i32::MAX as u64;
 pub const ZERO12: [u8; 12] = [0; 12];
 
 pub struct Entry {
@@ -71,6 +76,14 @@ pub fn read_u64(f: &mut impl Read) -> io::Result<u64> {
     let mut b = [0u8; 8];
     f.read_exact(&mut b)?;
     Ok(u64::from_le_bytes(b))
+}
+
+/// Fails when `count` index records cannot fit into a file of `file_len` bytes.
+pub fn check_count(count: u32, min_entry: u64, file_len: u64) -> io::Result<()> {
+    if count as u64 * min_entry > file_len {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    Ok(())
 }
 
 pub fn write_u16(w: &mut impl Write, v: u16) -> io::Result<()> {
@@ -165,9 +178,10 @@ pub fn read_v2_index(
     salt: [u8; 8],
     header_disk: &[u8],
     count: u32,
+    file_len: u64,
 ) -> Result<Vec<Entry>, V2Err> {
     let (k, ke) = derive_key(key, salt);
-    read_index_inner(f, count, &cipher(&k), &ke, header_disk)
+    read_index_inner(f, count, file_len, &cipher(&k), &ke, header_disk)
 }
 
 /// GPAK v3 index reader: same on-disk layout as v2, but v3 key derivation and a
@@ -178,18 +192,21 @@ pub fn read_v3_index(
     salt: [u8; 16],
     header_disk: &[u8],
     count: u32,
+    file_len: u64,
 ) -> Result<Vec<Entry>, V2Err> {
     let (k, ke) = derive_key_v3(key, salt);
-    read_index_inner(f, count, &cipher(&k), &ke, header_disk)
+    read_index_inner(f, count, file_len, &cipher(&k), &ke, header_disk)
 }
 
 fn read_index_inner(
     f: &mut impl Read,
     count: u32,
+    file_len: u64,
     c: &ChaCha20Poly1305,
     ke: &[u8; 32],
     header_disk: &[u8],
 ) -> Result<Vec<Entry>, V2Err> {
+    check_count(count, MIN_ENTRY_KEYED, file_len).map_err(V2Err::Io)?;
     let mut raw = Vec::new();
     let mut entries = Vec::with_capacity(count as usize);
     let mut pos = 0usize;

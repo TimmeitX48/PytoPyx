@@ -34,31 +34,15 @@
 ///   K        = blake3(b"gpak/v3" || key || salt); ke = blake3_keyed(K, b"index/v3")
 ///   count    is XOR-masked with ke[0..4]; count/flags are never plaintext
 
-#[path = "unpack/shared.rs"]
-mod shared;
-
-#[path = "unpack/pack.rs"]
-mod pack;
-
-use shared::*;
-
-use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
-use walkdir::WalkDir;
+
+use unvpk::pack;
+use unvpk::shared::{fmt_size, VERSION_V1};
 
 const DEFAULT_LEVEL: i32 = 9;
-
-fn fmt_size(bytes: u64) -> String {
-    if bytes >= 1024 * 1024 {
-        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
-    } else if bytes >= 1024 {
-        format!("{:.1} KB", bytes as f64 / 1024.0)
-    } else {
-        format!("{} B", bytes)
-    }
-}
 
 fn die(msg: &str) -> ! {
     eprintln!("Error: {}", msg);
@@ -139,33 +123,14 @@ fn cmd_pack(args: &Args) {
         die(&format!("'{}' is not a folder", input_dir.display()));
     }
 
-    let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
-    for entry in WalkDir::new(input_dir)
-        .follow_links(true)
-        .sort_by_file_name()
-        .into_iter()
-        .filter_map(|e| e.ok())
-        .filter(|e| e.file_type().is_file())
-    {
-        let path = entry.path();
-        let rel = path
-            .strip_prefix(input_dir)
-            .unwrap()
-            .to_str()
-            .expect("non-UTF8 path")
-            .replace('\\', "/");
-        let mut raw = Vec::new();
-        File::open(path).unwrap().read_to_end(&mut raw).unwrap();
-        entries.push((rel, raw));
-    }
+    let files = pack::list_files(input_dir).unwrap_or_else(|e| die(&e.to_string()));
+    println!("Found {} files, compressing (zstd level {})...", files.len(), args.level);
 
-    println!("Found {} files, compressing (zstd level {})...", entries.len(), args.level);
-
-    let n = entries.len();
+    let n = files.len();
     let started = Instant::now();
     let mut out = std::io::stdout();
-    let (records, keyed) = pack::pack_records(
-        entries,
+    let (records, keyed) = pack::pack_files(
+        &files,
         args.level,
         args.key.as_deref().map(|s| s.as_bytes()),
         Some(&mut |i, total, name| {
@@ -174,13 +139,14 @@ fn cmd_pack(args: &Args) {
             out.flush().unwrap();
         }),
     )
-    .unwrap_or_else(|e| die(&e));
+    .unwrap_or_else(|e| die(&e.to_string()));
     println!("\r  [{}/{}] 100%  ...done in {:.1}s", n, n, started.elapsed().as_secs_f32());
 
     match &keyed {
         Some((salt, k, ke)) => pack::write_v3(&records, &output_path, *salt, k, ke),
         None => pack::write_v1(&records, &output_path),
     }
+    .unwrap_or_else(|e| die(&format!("Failed to write '{}': {}", output_path.display(), e)));
 }
 
 fn cmd_info(args: &Args) {
@@ -190,106 +156,27 @@ fn cmd_info(args: &Args) {
     let pak_path = Path::new(&args.positional[0]);
     let pak_size = fs::metadata(pak_path).map(|m| m.len()).unwrap_or(0);
 
-    let mut f = File::open(pak_path)
-        .unwrap_or_else(|_| die(&format!("Failed to open '{}'", pak_path.display())));
+    let index = unvpk::read_index(pak_path, args.key.as_deref().map(str::as_bytes)).unwrap_or_else(|code| {
+        die(&match code {
+            unvpk::ERR_OPEN => format!("Failed to open '{}'", pak_path.display()),
+            unvpk::ERR_BAD_MAGIC => "invalid format (not GPAK)".to_string(),
+            unvpk::ERR_VERSION => "unsupported version".to_string(),
+            unvpk::ERR_NEEDS_KEY => "encrypted archive, requires --key".to_string(),
+            unvpk::ERR_KEY => "wrong key or modified archive".to_string(),
+            unvpk::ERR_IO => "archive is truncated or unreadable".to_string(),
+            other => format!("cannot read archive (code {})", other),
+        })
+    });
 
-    let mut magic = [0u8; 4];
-    f.read_exact(&mut magic).unwrap();
-    let version = read_u32(&mut f).unwrap();
-
-    if magic == magic_bytes() {
-        if version != VERSION_V1 {
-            die(&format!("unsupported version: {}", version));
-        }
-        let count = read_u32(&mut f).unwrap();
-
-        let mut rows = Vec::with_capacity(count as usize);
-        for _ in 0..count {
-            let nl = read_u16(&mut f).unwrap() as usize;
-            let mut nb = vec![0u8; nl];
-            f.read_exact(&mut nb).unwrap();
-            let name = String::from_utf8(nb).unwrap();
-            let _off = read_u64(&mut f).unwrap();
-            let comp = read_u64(&mut f).unwrap();
-            let orig = read_u64(&mut f).unwrap();
-            rows.push(Row { name, comp, orig });
-        }
-
-        println!("File    : {}", pak_path.display());
-        println!("Size    : {}", fmt_size(pak_size));
-        println!("Format  : GPAK v1 (plain)");
-        println!("Files   : {}", rows.len());
-        print_rows(&rows);
-    } else if version == VERSION_V2 || version == VERSION_V3 {
-        let kb = args
-            .key
-            .as_deref()
-            .unwrap_or_else(|| die("encrypted archive, requires --key"));
-
-        if version == VERSION_V2 {
-            let mut salt = [0u8; 8];
-            f.read_exact(&mut salt).unwrap();
-            let count = read_u32(&mut f).unwrap();
-            let flags = read_u32(&mut f).unwrap();
-            let (k, _) = derive_key(kb.as_bytes(), salt);
-            let mut expected = magic_bytes();
-            for i in 0..4 {
-                expected[i] ^= k[i];
-            }
-            if magic != expected {
-                die("wrong key");
-            }
-            let mut header_disk = Vec::with_capacity(24);
-            header_disk.extend_from_slice(&magic);
-            header_disk.extend_from_slice(&VERSION_V2.to_le_bytes());
-            header_disk.extend_from_slice(&salt);
-            header_disk.extend_from_slice(&count.to_le_bytes());
-            header_disk.extend_from_slice(&flags.to_le_bytes());
-            let entries = read_v2_index(&mut f, kb.as_bytes(), salt, &header_disk, count)
-                .unwrap_or_else(|e| die(&e.message()));
-            print_encrypted(&entries, &pak_path, pak_size, "GPAK v2 (encrypted, ChaCha20-Poly1305)");
-        } else {
-            let mut salt = [0u8; 16];
-            f.read_exact(&mut salt).unwrap();
-            let count_masked = read_u32(&mut f).unwrap();
-            let pad = read_u32(&mut f).unwrap();
-            let (k, ke) = derive_key_v3(kb.as_bytes(), salt);
-            let mut expected = magic_bytes();
-            for i in 0..4 {
-                expected[i] ^= k[i];
-            }
-            if magic != expected {
-                die("wrong key");
-            }
-            let count = count_masked ^ u32::from_le_bytes([ke[0], ke[1], ke[2], ke[3]]);
-            let mut header_disk = Vec::with_capacity(32);
-            header_disk.extend_from_slice(&magic);
-            header_disk.extend_from_slice(&VERSION_V3.to_le_bytes());
-            header_disk.extend_from_slice(&salt);
-            header_disk.extend_from_slice(&count_masked.to_le_bytes());
-            header_disk.extend_from_slice(&pad.to_le_bytes());
-            let entries = read_v3_index(&mut f, kb.as_bytes(), salt, &header_disk, count)
-                .unwrap_or_else(|e| die(&e.message()));
-            print_encrypted(&entries, &pak_path, pak_size, "GPAK v3 (encrypted, ChaCha20-Poly1305)");
-        }
-    } else {
-        die("invalid format (not GPAK)");
-    }
-}
-
-fn print_encrypted(entries: &[shared::Entry], pak_path: &Path, pak_size: u64, format: &str) {
-    let rows: Vec<(String, u64, u64)> = entries
-        .iter()
-        .map(|e| (String::from_utf8(e.name.clone()).unwrap(), e.disk, e.orig))
-        .collect();
-
+    let kind = if index.version == VERSION_V1 { "plain" } else { "encrypted, ChaCha20-Poly1305" };
     println!("File     : {}", pak_path.display());
     println!("Size     : {}", fmt_size(pak_size));
-    println!("Format   : {}", format);
-    println!("Files    : {}", rows.len());
-    let rows: Vec<Row> = rows
-        .into_iter()
-        .map(|(name, comp, orig)| Row { name, comp, orig })
+    println!("Format   : GPAK v{} ({})", index.version, kind);
+    println!("Files    : {}", index.entries.len());
+    let rows: Vec<Row> = index
+        .entries
+        .iter()
+        .map(|e| Row { name: String::from_utf8_lossy(&e.name).into_owned(), comp: e.disk, orig: e.orig })
         .collect();
     print_rows(&rows);
 }
