@@ -12,27 +12,8 @@
 ///   vpk info game.pak
 ///   vpk info game.pak --key s3cret
 ///
-/// GPAK v1 format (default, plain):
-///   [HEADER]  4B magic "GPAK" | 4B version (u32 LE) | 4B count (u32 LE)
-///   [INDEX]   per file: 2B name_len | NB name (UTF-8) | 8B offset | 8B comp_size | 8B orig_size
-///   [DATA]    zstd-compressed blobs
-///
-/// GPAK v2 format (with --key):
-///   HEADER   24B: magic "GPAK"^K[0..4] | version=2 | 8B salt | count | flags
-///   INDEX    XOR-keyed with blake3(K, b"index"); per file:
-///            2B name_len | name | 8B offset | 8B disk_size | 8B orig_size | 12B nonce
-///   TRAILER  16B tag authenticating header+index (K, zero nonce)
-///   DATA     ChaCha20-Poly1305 ciphertext of zstd payload, aad = entry name
-///   K        = blake3(key || salt)
-///
-/// GPAK v3 format (with --key, default):
-///   HEADER   32B: magic "GPAK"^K[0..4] | version=3 | 16B salt | masked count | 4B pad
-///   INDEX    XOR-keyed with ke (blake3 domain-separated "gpak/v3"); per file:
-///            2B name_len | name | 8B offset | 8B disk_size | 8B orig_size | 12B nonce
-///   TRAILER  16B tag authenticating header+index
-///   DATA     ChaCha20-Poly1305 ciphertext of zstd payload, aad = entry name
-///   K        = blake3(b"gpak/v3" || key || salt); ke = blake3_keyed(K, b"index/v3")
-///   count    is XOR-masked with ke[0..4]; count/flags are never plaintext
+/// Archives are written as GPAK v4 (see unpack/blocks.rs). `info` also reads
+/// v1, v2 and v3, their layout is described in docs/native-api.md.
 
 use std::fs;
 use std::io::Write;
@@ -40,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use unvpk::pack;
-use unvpk::shared::{fmt_size, VERSION_V1};
+use unvpk::shared::fmt_size;
 
 const DEFAULT_LEVEL: i32 = 9;
 
@@ -129,7 +110,7 @@ fn cmd_pack(args: &Args) {
     let n = files.len();
     let started = Instant::now();
     let mut out = std::io::stdout();
-    let (records, keyed) = pack::pack_files(
+    let packed = pack::pack_files(
         &files,
         args.level,
         args.key.as_deref().map(|s| s.as_bytes()),
@@ -142,11 +123,10 @@ fn cmd_pack(args: &Args) {
     .unwrap_or_else(|e| die(&e.to_string()));
     println!("\r  [{}/{}] 100%  ...done in {:.1}s", n, n, started.elapsed().as_secs_f32());
 
-    match &keyed {
-        Some((salt, k, ke)) => pack::write_v3(&records, &output_path, *salt, k, ke),
-        None => pack::write_v1(&records, &output_path),
-    }
-    .unwrap_or_else(|e| die(&format!("Failed to write '{}': {}", output_path.display(), e)));
+    packed
+        .write(&output_path)
+        .unwrap_or_else(|e| die(&format!("Failed to write '{}': {}", output_path.display(), e)));
+    packed.show_summary(&output_path);
 }
 
 fn cmd_info(args: &Args) {
@@ -168,7 +148,7 @@ fn cmd_info(args: &Args) {
         })
     });
 
-    let kind = if index.version == VERSION_V1 { "plain" } else { "encrypted, ChaCha20-Poly1305" };
+    let kind = if index.encrypted() { "encrypted, ChaCha20-Poly1305" } else { "plain" };
     println!("File     : {}", pak_path.display());
     println!("Size     : {}", fmt_size(pak_size));
     println!("Format   : GPAK v{} ({})", index.version, kind);
@@ -228,7 +208,7 @@ COMMANDS:
 
 OPTIONS:
   --level, -l   zstd compression level: 1 (fast) .. 19 (max). Default: 9
-  --key,   -k   Encrypt the archive (GPAK v3, ChaCha20-Poly1305)
+  --key,   -k   Encrypt the archive (ChaCha20-Poly1305)
   --out,   -o   Output folder for pack
 
 EXAMPLES:

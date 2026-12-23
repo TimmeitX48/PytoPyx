@@ -466,7 +466,7 @@ class TestResolveNativeTool:
 class TestVpkDllPacker:
     def test_loads_and_reports_version(self):
         dll = _load_vpk(_VPK_DLL)
-        assert dll.vpk_version() == 0x300
+        assert dll.vpk_version() == 0x400
 
     def test_load_caches_by_path(self):
         assert _load_vpk(_VPK_DLL) is _load_vpk(_VPK_DLL)
@@ -508,7 +508,7 @@ class TestVpkDllPacker:
         copy = tmp_path / "vpk.dll"
         shutil.copy2(_VPK_DLL, copy)
         monkeypatch.setenv("PYTOPYX_VPK_SHA256", _sha256_file(_VPK_DLL))
-        assert _load_vpk(copy).vpk_version() == 0x300
+        assert _load_vpk(copy).vpk_version() == 0x400
 
     def test_expected_hash_prefers_baked_module(self, monkeypatch):
         import types

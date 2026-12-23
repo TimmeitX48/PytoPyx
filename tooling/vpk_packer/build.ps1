@@ -12,6 +12,11 @@ $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USER
 $sysroot = (rustc --print sysroot).Trim()
 $sep = [string][char]0x1f
 $oldFlags = $env:CARGO_ENCODED_RUSTFLAGS
+$oldTarget = $env:CARGO_TARGET_DIR
+# aegis_vm keeps one random seed per "target" folder.  Plain cargo runs use
+# other flags and would replace it, leaving unvpk.dll unable to decrypt its own
+# bytecode, so this build has a folder of its own (it must be named "target").
+$env:CARGO_TARGET_DIR = Join-Path $PSScriptRoot "build\target"
 $env:CARGO_ENCODED_RUSTFLAGS = @(
     "-Ctarget-feature=+crt-static"
     "--remap-path-prefix=$env:USERPROFILE=~"
@@ -30,7 +35,7 @@ try {
     }
     $out = Split-Path $PSScriptRoot
     foreach ($name in "vpk.exe", "vpk.dll", "unvpk.dll", "assetsrv.dll") {
-        Copy-Item (Join-Path "target\release" $name) (Join-Path $out $name) -Force
+        Copy-Item (Join-Path $env:CARGO_TARGET_DIR "release\$name") (Join-Path $out $name) -Force
         Write-Host "copied $name -> $out"
     }
 
@@ -47,4 +52,5 @@ try {
 } finally {
     Pop-Location
     $env:CARGO_ENCODED_RUSTFLAGS = $oldFlags
+    $env:CARGO_TARGET_DIR = $oldTarget
 }

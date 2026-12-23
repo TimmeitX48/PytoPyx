@@ -25,13 +25,8 @@ fn tmp_dir(tag: &str) -> std::path::PathBuf {
 }
 
 fn build_pak(dir: &Path, pak_name: &str, entries: Vec<(String, Vec<u8>)>, key: Option<&[u8]>) {
-    let (records, keyed) = unvpk::pack::pack_records(entries, 9, key, None).unwrap();
     let out = dir.join(format!("{}.pak", pak_name));
-    match &keyed {
-        Some((salt, k, ke)) => unvpk::pack::write_v3(&records, &out, *salt, k, ke),
-        None => unvpk::pack::write_v1(&records, &out),
-    }
-    .unwrap();
+    unvpk::pack::pack_records(entries, 9, key, None).unwrap().write(&out).unwrap();
 }
 
 struct ServerGuard {
@@ -148,7 +143,7 @@ fn start_errors() {
 }
 
 #[test]
-fn serves_v1_plain() {
+fn serves_plain() {
     let _g = SERIAL.lock().unwrap();
     let dir = tmp_dir("v1");
     let payload = "hello assetsrv\n".repeat(100).into_bytes();
@@ -207,7 +202,7 @@ fn serves_v1_plain() {
 }
 
 #[test]
-fn serves_v2_encrypted() {
+fn serves_encrypted() {
     let _g = SERIAL.lock().unwrap();
     let dir = tmp_dir("v2");
     let payload = vec![0u8; 8192];
@@ -226,11 +221,9 @@ let guard = ServerGuard::start_ok(&dir, Some(b"hunter2"));
     assert_eq!(write_bytes(&guard.url("/game/map.bin")), payload);
     drop(guard);
 
-    // tamper with a file blob: v3 auth catches it -> the entry goes 404.
-    // Full layout: header(32) + index(2 + 12 bytes name + 36) + trailer(16),
-    // so the first blob starts at 98. A fresh server (empty cache) then reads
-    // the damaged blob and the Poly1305 check fails.
-    simple_corrupt(&dir.join("game.pak"), 32 + (2 + 12 + 36) + 16);
+    // Damage the last byte, which is in the data: the entry goes 404.
+    let pak = dir.join("game.pak");
+    simple_corrupt(&pak, fs::metadata(&pak).unwrap().len() as usize - 1);
     let guard2 = ServerGuard::start_ok(&dir, Some(b"hunter2"));
     assert!(matches!(
         get(&guard2.url("/game/map.bin")),
@@ -433,4 +426,34 @@ fn content_types_for_web_files() {
         let r = get(&guard.url(&format!("/web/{}", name))).unwrap();
         assert_eq!(r.header("Content-Type").unwrap(), expected);
     }
+}
+
+#[test]
+fn large_file_is_sent_in_blocks() {
+    let _g = SERIAL.lock().unwrap();
+    let dir = tmp_dir("large");
+    // Over the 8 MB cache limit; every 4 bytes are unique.
+    let data: Vec<u8> = (0..2_500_000u32).flat_map(|i| i.to_le_bytes()).collect();
+    let block = unvpk::blocks::BLOCK_SIZE;
+    let files = vec![("m/v.mp4".to_string(), data.clone()), ("m/empty.txt".to_string(), Vec::new())];
+    build_pak(&dir, "m", files, Some(b"k"));
+    let guard = ServerGuard::start_ok(&dir, Some(b"k"));
+    let url = guard.url("/m/v.mp4");
+
+    assert!(body_bytes(get(&url).unwrap()) == data);
+    let h = head(&url).unwrap();
+    assert_eq!(h.header("Content-Length").unwrap(), data.len().to_string());
+
+    let last = data.len() - 1;
+    for (a, b) in [(0, 0), (5, 9), (block - 1, block), (block, 2 * block - 1), (block * 3 + 7, block * 6 + 1), (last, last), (last - block, last)] {
+        let r = ureq::get(&url).set("Range", &format!("bytes={}-{}", a, b)).call().unwrap();
+        assert_eq!(r.status(), 206);
+        assert_eq!(r.header("Content-Range").unwrap(), format!("bytes {}-{}/{}", a, b, data.len()));
+        assert_eq!(r.header("Content-Length").unwrap(), (b - a + 1).to_string());
+        assert!(body_bytes(r) == data[a..=b], "{}-{}", a, b);
+    }
+
+    let r = get(&guard.url("/m/empty.txt")).unwrap();
+    assert_eq!(r.status(), 200);
+    assert!(body_bytes(r).is_empty());
 }

@@ -1,6 +1,7 @@
 //! GPAK pack (write) side. Shared by `vpk.exe`, `vpk.dll` and the assetsrv
 //! integration tests.
 
+use crate::blocks::{pack_blocks, write_index};
 use crate::shared::*;
 use std::fmt;
 use std::fs::{self, File};
@@ -38,16 +39,19 @@ impl fmt::Display for PackError {
 
 pub type Progress<'a> = &'a mut dyn FnMut(usize, usize, &str);
 
-#[derive(Debug)]
-pub struct Rec {
-    pub name: String,
-    pub data: Vec<u8>,
-    pub orig: u64,
-    pub nonce: Option<[u8; NONCE_LEN]>,
+struct Rec {
+    name: String,
+    data: Vec<u8>,
+    orig: u64,
+    blocks: Vec<u32>,
 }
 
-/// v3 key material: `(salt16, k, ke)`.
-pub type PackKey = ([u8; SALT_V3], [u8; 32], [u8; 32]);
+/// Compressed files, ready to be written as a GPAK v4 archive.
+pub struct Packed {
+    records: Vec<Rec>,
+    salt: [u8; SALT_V4],
+    key: Option<[u8; 32]>,
+}
 
 /// Writes through a temporary file next to `path`, so a failed write never
 /// leaves a partial archive or damages the previous one.
@@ -73,133 +77,33 @@ fn write_file(path: &Path, body: impl FnOnce(&mut BufWriter<File>) -> io::Result
     result
 }
 
-fn show_summary(records: &[Rec], output_path: &Path, encrypted: bool) {
-    let pak_size = fs::metadata(output_path).map(|m| m.len()).unwrap_or(0);
-    let total_comp = records.iter().map(|r| r.data.len() as u64).sum::<u64>();
-    let total_orig = records.iter().map(|r| r.orig).sum::<u64>();
-    println!("\nDone -> {}", output_path.display());
-    println!("Format    : {}", if encrypted { "GPAK v3 (encrypted, ChaCha20-Poly1305)" } else { "GPAK v1 (plain)" });
-    println!("Pak size  : {}", fmt_size(pak_size));
-    println!("Original  : {}", fmt_size(total_orig));
-    println!("Stored    : {}", fmt_size(total_comp));
-    println!("Savings   : {:.0}%", (1.0 - total_comp as f64 / total_orig.max(1) as f64) * 100.0);
-}
-
-pub fn write_v1_inner(records: &[Rec], output_path: &Path) -> io::Result<()> {
-    let count = records.len() as u32;
-    let index_size: u64 = records.iter().map(|r| 2 + r.name.len() as u64 + 24).sum();
-    let data_base = HEADER_V1 as u64 + index_size;
-
-    let mut offsets = Vec::with_capacity(records.len());
-    let mut cursor = data_base;
-    for r in records {
-        offsets.push(cursor);
-        cursor += r.data.len() as u64;
+impl Packed {
+    fn new(key: Option<&[u8]>) -> Result<Packed, PackError> {
+        let mut salt = [0u8; SALT_V4];
+        getrandom::fill(&mut salt).map_err(rng_error)?;
+        Ok(Packed { records: Vec::new(), salt, key: key.map(|k| derive_key_v4(k, &salt)) })
     }
 
-    write_file(output_path, |w| {
-        w.write_all(&magic_bytes())?;
-        write_u32(w, VERSION_V1)?;
-        write_u32(w, count)?;
-        for (i, r) in records.iter().enumerate() {
-            let nb = r.name.as_bytes();
-            write_u16(w, nb.len() as u16)?;
-            w.write_all(nb)?;
-            write_u64(w, offsets[i])?;
-            write_u64(w, r.data.len() as u64)?;
-            write_u64(w, r.orig)?;
-        }
-        for r in records {
-            w.write_all(&r.data)?;
-        }
-        Ok(())
-    })
-}
-
-pub fn write_v1(records: &[Rec], output_path: &Path) -> io::Result<()> {
-    write_v1_inner(records, output_path)?;
-    show_summary(records, output_path, false);
-    Ok(())
-}
-
-/// Index, tag and blobs; the same for v2 and v3.
-fn write_keyed(records: &[Rec], output_path: &Path, header: &[u8], k: &[u8; 32], ke: &[u8; 32]) -> io::Result<()> {
-    let index_len: usize = records.iter().map(|r| 2 + r.name.len() + 36).sum();
-    let mut offset = (header.len() + index_len + TAG_LEN) as u64;
-
-    let mut raw = Vec::with_capacity(index_len);
-    for r in records {
-        let nb = r.name.as_bytes();
-        raw.extend_from_slice(&(nb.len() as u16).to_le_bytes());
-        raw.extend_from_slice(nb);
-        raw.extend_from_slice(&offset.to_le_bytes());
-        raw.extend_from_slice(&(r.data.len() as u64).to_le_bytes());
-        raw.extend_from_slice(&r.orig.to_le_bytes());
-        raw.extend_from_slice(r.nonce.as_ref().unwrap());
-        offset += r.data.len() as u64;
+    pub fn write(&self, path: &Path) -> io::Result<()> {
+        let files = self.records.iter().map(|r| (r.name.as_str(), r.orig, &r.blocks[..]));
+        let index = write_index(files, &self.salt, self.key.as_ref()).map_err(io::Error::other)?;
+        write_file(path, |w| {
+            w.write_all(&index)?;
+            self.records.iter().try_for_each(|r| w.write_all(&r.data))
+        })
     }
-    xor_stream(&mut raw, ke);
 
-    let mut aad = header.to_vec();
-    aad.extend_from_slice(&raw);
-    let tag = mac_tag(&cipher(k), &aad).unwrap();
-
-    write_file(output_path, |w| {
-        w.write_all(header)?;
-        w.write_all(&raw)?;
-        w.write_all(&tag)?;
-        for r in records {
-            w.write_all(&r.data)?;
-        }
-        Ok(())
-    })
-}
-
-pub fn write_v2_inner(records: &[Rec], output_path: &Path, salt: [u8; 8], k: &[u8; 32], ke: &[u8; 32]) -> io::Result<()> {
-    let count = records.len() as u32;
-
-    let mut magic = magic_bytes();
-    for i in 0..4 {
-        magic[i] ^= k[i];
+    pub fn show_summary(&self, path: &Path) {
+        let pak_size = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+        let stored = self.records.iter().map(|r| r.data.len() as u64).sum::<u64>();
+        let orig = self.records.iter().map(|r| r.orig).sum::<u64>();
+        println!("\nDone -> {}", path.display());
+        println!("Format    : GPAK v4 ({})", if self.key.is_some() { "encrypted, ChaCha20-Poly1305" } else { "plain" });
+        println!("Pak size  : {}", fmt_size(pak_size));
+        println!("Original  : {}", fmt_size(orig));
+        println!("Stored    : {}", fmt_size(stored));
+        println!("Savings   : {:.0}%", (1.0 - stored as f64 / orig.max(1) as f64) * 100.0);
     }
-    let mut header = Vec::new();
-    header.extend_from_slice(&magic);
-    header.extend_from_slice(&VERSION_V2.to_le_bytes());
-    header.extend_from_slice(&salt);
-    header.extend_from_slice(&count.to_le_bytes());
-    header.extend_from_slice(&FLAG_ENCRYPTED.to_le_bytes());
-
-    write_keyed(records, output_path, &header, k, ke)
-}
-
-/// GPAK v3 payloads: count/flags live *inside* the MAC-authenticated region so
-/// only obscfuscated magic + version + 16-byte salt + random pad are visible in
-/// the header, and the count bytes are XOR-masked with the derived `ke`.
-pub fn write_v3_inner(records: &[Rec], output_path: &Path, salt: [u8; SALT_V3], k: &[u8; 32], ke: &[u8; 32]) -> io::Result<()> {
-    let count = records.len() as u32;
-
-    let mut magic = magic_bytes();
-    for i in 0..4 {
-        magic[i] ^= k[i];
-    }
-    let count_masked = count ^ u32::from_le_bytes([ke[0], ke[1], ke[2], ke[3]]);
-    let mut pad = [0u8; 4];
-    getrandom::fill(&mut pad).map_err(|_| io::Error::other("rng failure"))?;
-
-    let mut header = Vec::new();
-    header.extend_from_slice(&magic);
-    header.extend_from_slice(&VERSION_V3.to_le_bytes());
-    header.extend_from_slice(&salt);
-    header.extend_from_slice(&count_masked.to_le_bytes());
-    header.extend_from_slice(&pad);
-
-    write_keyed(records, output_path, &header, k, ke)
-}
-
-pub fn write_v3(records: &[Rec], output_path: &Path, salt: [u8; SALT_V3], k: &[u8; 32], ke: &[u8; 32]) -> io::Result<()> {
-    write_v3_inner(records, output_path, salt, k, ke)?;
-    show_summary(records, output_path, true);
-    Ok(())
 }
 
 fn rng_error(e: getrandom::Error) -> PackError {
@@ -242,21 +146,11 @@ fn check_size(name: &str, size: u64) -> Result<(), PackError> {
     Ok(())
 }
 
-fn make_record(name: &str, raw: &[u8], level: i32, keyed: Option<&PackKey>) -> Result<Rec, PackError> {
+fn make_record(name: &str, raw: &[u8], level: i32, key: Option<&[u8; 32]>, number: usize) -> Result<Rec, PackError> {
     check_size(name, raw.len() as u64)?;
-    let compressed = zstd::bulk::compress(raw, level)
-        .map_err(|e| PackError::Other(format!("zstd failed for '{}': {}", name, e)))?;
-    let (data, nonce) = match keyed {
-        Some((_, k, _)) => {
-            let mut nonce = [0u8; NONCE_LEN];
-            getrandom::fill(&mut nonce).map_err(rng_error)?;
-            let ct = encrypt_blob(&cipher(k), &nonce, name.as_bytes(), &compressed)
-                .map_err(|_| PackError::Other(format!("encrypt failed for '{}'", name)))?;
-            (ct, Some(nonce))
-        }
-        None => (compressed, None),
-    };
-    Ok(Rec { name: name.to_string(), data, orig: raw.len() as u64, nonce })
+    let (data, blocks) = pack_blocks(raw, level, key, number)
+        .map_err(|e| PackError::Other(format!("cannot pack '{}': {}", name, e)))?;
+    Ok(Rec { name: name.to_string(), data, orig: raw.len() as u64, blocks })
 }
 
 /// Builds `n` records on all cores and returns them in index order.
@@ -303,28 +197,17 @@ fn run_parallel(
     }
 }
 
-fn new_key(key: Option<&[u8]>) -> Result<Option<PackKey>, PackError> {
-    let Some(key) = key else { return Ok(None) };
-    let mut salt = [0u8; SALT_V3];
-    getrandom::fill(&mut salt).map_err(rng_error)?;
-    let (k, ke) = derive_key_v3(key, salt);
-    Ok(Some((salt, k, ke)))
-}
-
 /// Compress (+encrypt when `key` is given) entries.
-///
-/// On success returns `(records, keyed)` where `keyed` is the
-/// `(salt, k, ke)` triple required by `write_v3` (or `None` for GPAK v1).
 pub fn pack_records(
     entries: Vec<(String, Vec<u8>)>,
     level: i32,
     key: Option<&[u8]>,
     on_progress: Option<Progress>,
-) -> Result<(Vec<Rec>, Option<PackKey>), PackError> {
-    let keyed = new_key(key)?;
-    let make = |i: usize| make_record(&entries[i].0, &entries[i].1, level, keyed.as_ref());
-    let records = run_parallel(entries.len(), make, on_progress)?;
-    Ok((records, keyed))
+) -> Result<Packed, PackError> {
+    let mut packed = Packed::new(key)?;
+    let make = |i: usize| make_record(&entries[i].0, &entries[i].1, level, packed.key.as_ref(), i);
+    packed.records = run_parallel(entries.len(), make, on_progress)?;
+    Ok(packed)
 }
 
 /// Same as [`pack_records`], but each file is read only when its turn comes.
@@ -333,15 +216,15 @@ pub fn pack_files(
     level: i32,
     key: Option<&[u8]>,
     on_progress: Option<Progress>,
-) -> Result<(Vec<Rec>, Option<PackKey>), PackError> {
-    let keyed = new_key(key)?;
+) -> Result<Packed, PackError> {
+    let mut packed = Packed::new(key)?;
     let make = |i: usize| {
         let (name, path) = &files[i];
         let io_error = |e: io::Error| PackError::Io(format!("{}: {}", path.display(), e));
         check_size(name, fs::metadata(path).map_err(io_error)?.len())?;
         let raw = fs::read(path).map_err(io_error)?;
-        make_record(name, &raw, level, keyed.as_ref())
+        make_record(name, &raw, level, packed.key.as_ref(), i)
     };
-    let records = run_parallel(files.len(), make, on_progress)?;
-    Ok((records, keyed))
+    packed.records = run_parallel(files.len(), make, on_progress)?;
+    Ok(packed)
 }

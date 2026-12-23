@@ -357,13 +357,13 @@ def build_embed_parser() -> argparse.ArgumentParser:
         "Useful for pruning optional server/toolkit stacks; a hard top-level "
         "import of a skipped module is an auto-collection error",
     )
-    pack = parser.add_argument_group("protected assets (GPAK v3)")
+    pack = parser.add_argument_group("protected assets (GPAK v4)")
     pack.add_argument(
         "--pack-assets",
         action="store_true",
         default=False,
         help="pack every --data directory into dist\\_resources\\<stem>\\<stem>.pak "
-        "(GPAK v3: ChaCha20-Poly1305 + zstd) and ship assetsrv/unvpk DLLs "
+        "(GPAK v4: ChaCha20-Poly1305 + zstd) and ship assetsrv/unvpk DLLs "
         "under a hidden _resources\\vpk\\ folder. Unpacked --data copies are "
         "never written. The embedded _pytopyx_assets module also patches "
         "pygame loaders (image/font/mixer) so game asset paths read straight "
@@ -383,7 +383,7 @@ def build_embed_parser() -> argparse.ArgumentParser:
         "--vpk-key",
         metavar="KEY",
         default=None,
-        help="GPAK v3 encryption key (also: PYTOPYX_VPK_KEY env). Optional with "
+        help="GPAK v4 encryption key (also: PYTOPYX_VPK_KEY env). Optional with "
         "--pack-assets -- auto-generates a fresh 256-bit seed otherwise; baked "
         "into the exe as split shares (derived with SHA-256 at load time)",
     )

@@ -19,7 +19,7 @@ use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
 use std::ffi::{CStr, CString};
 use std::fs;
-use std::io::{self, Cursor};
+use std::io::{self, Cursor, Read};
 use std::os::raw::c_char;
 use std::path::{Path, PathBuf};
 use std::ptr;
@@ -27,6 +27,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
+
+use unvpk::blocks::BLOCK_SIZE;
+use unvpk::ArchiveFile;
 
 use teeny_http::{Header, Method, Request, Response, Server, StatusCode};
 
@@ -94,22 +97,24 @@ fn hdr(field: &'static str, value: &str) -> Header {
     Header::from_bytes(field.as_bytes(), value.as_bytes()).expect("header")
 }
 
-fn build(status: StatusCode, headers: Vec<Header>, body: Vec<u8>, head: bool) -> Response<Cursor<Vec<u8>>> {
-    let len = body.len();
-    let reader = if head { Cursor::new(Vec::new()) } else { Cursor::new(body) };
+type Body = Box<dyn Read>;
+
+fn build(status: StatusCode, headers: Vec<Header>, body: Body, len: usize, head: bool) -> Response<Body> {
+    let reader = if head { Box::new(io::empty()) } else { body };
     // data_length drives an explicit Content-Length header; the huge chunked
     // threshold keeps tiny-http on identity transfer (no Transfer-Encoding).
     Response::new(status, headers, reader, Some(len), None).with_chunked_threshold(usize::MAX)
 }
 
-fn text(status: StatusCode, msg: &'static str, extra: Vec<Header>, head: bool) -> Response<Cursor<Vec<u8>>> {
+fn text(status: StatusCode, msg: &'static str, extra: Vec<Header>, head: bool) -> Response<Body> {
     let body = format!("{}\r\n", msg).into_bytes();
     let mut headers = vec![
         hdr("Content-Type", "text/plain; charset=utf-8"),
         hdr("Cache-Control", "no-store"),
     ];
     headers.extend(extra);
-    build(status, headers, body, head)
+    let len = body.len();
+    build(status, headers, Box::new(Cursor::new(body)), len, head)
 }
 
 fn content_type(name: &str) -> &'static str {
@@ -193,17 +198,80 @@ impl Cache {
 
 // ---------- data access ----------
 
-fn fetch(ctx: &Ctx, pak: &Pak, entry: &str) -> Result<Vec<u8>, ()> {
+enum Data {
+    Whole(Vec<u8>),
+    /// Too large for the cache: unpacked block by block while it is sent.
+    Blocks(ArchiveFile),
+}
+
+impl Data {
+    fn len(&self) -> u64 {
+        match self {
+            Data::Whole(v) => v.len() as u64,
+            Data::Blocks(f) => f.size(),
+        }
+    }
+
+    /// Bytes `start..end`; fails if the first of them cannot be read.
+    fn body(self, start: u64, end: u64) -> io::Result<Body> {
+        Ok(match self {
+            Data::Whole(v) => {
+                let mut c = Cursor::new(v);
+                c.set_position(start);
+                Box::new(c.take(end - start))
+            }
+            Data::Blocks(file) => {
+                let mut r = BlockReader { file, pos: start, end, block: Cursor::new(Vec::new()) };
+                r.next_block()?;
+                Box::new(r)
+            }
+        })
+    }
+}
+
+struct BlockReader {
+    file: ArchiveFile,
+    pos: u64,
+    end: u64,
+    block: Cursor<Vec<u8>>,
+}
+
+impl BlockReader {
+    fn next_block(&mut self) -> io::Result<()> {
+        let size = BLOCK_SIZE as u64;
+        let start = self.pos % size;
+        let mut data = self.file.read_block((self.pos / size) as usize).map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
+        data.truncate((self.end - self.pos + start).min(size) as usize);
+        self.pos += data.len() as u64 - start;
+        self.block = Cursor::new(data);
+        self.block.set_position(start);
+        Ok(())
+    }
+}
+
+impl Read for BlockReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.block.read(buf)?;
+        if n > 0 || buf.is_empty() || self.pos >= self.end {
+            return Ok(n);
+        }
+        self.next_block()?;
+        self.block.read(buf)
+    }
+}
+
+fn fetch(ctx: &Ctx, pak: &Pak, entry: &str) -> Result<Data, ()> {
     let key = (pak.stem.clone(), entry.to_string());
     if let Some(data) = { ctx.cache.lock().unwrap_or_else(|p| p.into_inner()).get(&key) } {
-        return Ok(data);
+        return Ok(Data::Whole(data));
+    }
+    let file = ArchiveFile::open(pak.handle, entry.as_bytes()).map_err(|_| ())?;
+    if file.has_blocks() && file.size() > CACHE_MAX_BYTES as u64 {
+        return Ok(Data::Blocks(file));
     }
     let name = CString::new(entry).map_err(|_| ())?;
-    let mut orig: u64 = 0;
-    if unvpk::unvpk_stat(pak.handle, name.as_ptr(), &mut orig) != 0 {
-        return Err(());
-    }
-    if orig as usize > MAX_BLOB_BYTES {
+    let orig = file.size();
+    if orig > MAX_BLOB_BYTES as u64 {
         return Err(());
     }
     let mut buf = vec![0u8; orig as usize];
@@ -213,7 +281,7 @@ fn fetch(ctx: &Ctx, pak: &Pak, entry: &str) -> Result<Vec<u8>, ()> {
     }
     buf.truncate(n as usize);
     ctx.cache.lock().unwrap_or_else(|p| p.into_inner()).put(key, buf.clone());
-    Ok(buf)
+    Ok(Data::Whole(buf))
 }
 
 // ---------- HTTP handling ----------
@@ -288,41 +356,37 @@ fn respond(req: Request, ctx: &Ctx, url: &str, method: Method) -> io::Result<()>
         .find(|h| h.field.equiv("Range"))
         .map(|h| h.value.as_str().to_string());
 
-    let len = data.len() as u64;
+    let len = data.len();
     let spec = match &range {
         Some(v) => range::parse_range(v, len),
         None => RangeSpec::Whole,
     };
 
-    match spec {
-        RangeSpec::Whole | RangeSpec::Multiple => {
-            let headers = vec![
-                hdr("Content-Type", content_type(&entry)),
-                hdr("Accept-Ranges", "bytes"),
-                hdr("Cache-Control", "no-store"),
-            ];
-            req.respond(build(StatusCode(200), headers, data, head))
-        }
-        RangeSpec::Slice(a, b) => {
-            let sub = data[a as usize..=b as usize].to_vec();
-            let cl = format!("bytes {}-{}/{}", a, b, len);
-            let headers = vec![
-                hdr("Content-Type", content_type(&entry)),
-                hdr("Accept-Ranges", "bytes"),
-                hdr("Content-Range", &cl),
-                hdr("Cache-Control", "no-store"),
-            ];
-            req.respond(build(StatusCode(206), headers, sub, head))
-        }
+    let (status, start, end) = match spec {
+        RangeSpec::Whole | RangeSpec::Multiple => (200, 0, len),
+        RangeSpec::Slice(a, b) => (206, a, b + 1),
         RangeSpec::Unsatisfiable => {
             let cl = format!("bytes */{}", len);
-            req.respond(text(
+            return req.respond(text(
                 StatusCode(416),
                 "Range Not Satisfiable",
                 vec![hdr("Content-Range", &cl)],
                 head,
-            ))
+            ));
         }
+    };
+
+    let mut headers = vec![
+        hdr("Content-Type", content_type(&entry)),
+        hdr("Accept-Ranges", "bytes"),
+        hdr("Cache-Control", "no-store"),
+    ];
+    if status == 206 {
+        headers.push(hdr("Content-Range", &format!("bytes {}-{}/{}", start, end - 1, len)));
+    }
+    match data.body(start, end) {
+        Ok(body) => req.respond(build(StatusCode(status), headers, body, (end - start) as usize, head)),
+        Err(_) => req.respond(text(StatusCode(404), "Not Found", Vec::new(), head)),
     }
 }
 

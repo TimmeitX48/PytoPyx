@@ -1,8 +1,6 @@
 //! Shared GPAK bytes-and-crypto helpers for the `vpk` packer and `unvpk.dll`.
 
-#![allow(dead_code)]
-
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 
 use chacha20poly1305::{
     aead::{Aead, KeyInit, Payload},
@@ -20,14 +18,16 @@ pub fn magic_bytes() -> [u8; 4] {
 pub const VERSION_V1: u32 = 1;
 pub const VERSION_V2: u32 = 2;
 pub const VERSION_V3: u32 = 3;
+pub const VERSION_V4: u32 = 4;
 pub const HEADER_V1: usize = 12;
 pub const HEADER_V2: usize = 24;
 pub const HEADER_V3: usize = 32;
+pub const HEADER_V4: usize = 32;
 pub const SALT_V2: usize = 8;
 pub const SALT_V3: usize = 16;
+pub const SALT_V4: usize = 16;
 pub const NONCE_LEN: usize = 12;
 pub const TAG_LEN: usize = 16;
-pub const FLAG_ENCRYPTED: u32 = 1;
 /// Smallest index records (empty name): used to reject a bogus entry count.
 pub const MIN_ENTRY_V1: u64 = 26;
 pub const MIN_ENTRY_KEYED: u64 = 38;
@@ -41,6 +41,8 @@ pub struct Entry {
     pub disk: u64,
     pub orig: u64,
     pub nonce: Option<[u8; NONCE_LEN]>,
+    /// GPAK v4 only, see `blocks`.
+    pub blocks: Option<Vec<u32>>,
 }
 
 #[derive(Debug)]
@@ -86,18 +88,6 @@ pub fn check_count(count: u32, min_entry: u64, file_len: u64) -> io::Result<()> 
     Ok(())
 }
 
-pub fn write_u16(w: &mut impl Write, v: u16) -> io::Result<()> {
-    w.write_all(&v.to_le_bytes())
-}
-
-pub fn write_u32(w: &mut impl Write, v: u32) -> io::Result<()> {
-    w.write_all(&v.to_le_bytes())
-}
-
-pub fn write_u64(w: &mut impl Write, v: u64) -> io::Result<()> {
-    w.write_all(&v.to_le_bytes())
-}
-
 pub fn fmt_size(bytes: u64) -> String {
     if bytes >= 1024 * 1024 {
         format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
@@ -131,14 +121,16 @@ pub fn derive_key_v3(key: &[u8], salt: [u8; 16]) -> ([u8; 32], [u8; 32]) {
     (k, ke)
 }
 
-pub fn cipher(k: &[u8; 32]) -> ChaCha20Poly1305 {
-    ChaCha20Poly1305::new(Key::from_slice(k))
+pub fn derive_key_v4(key: &[u8], salt: &[u8; SALT_V4]) -> [u8; 32] {
+    let mut h = blake3::Hasher::new();
+    h.update(&obfstr::obfbytes!(b"gpak/v4")[..]);
+    h.update(key);
+    h.update(salt);
+    h.finalize().into()
 }
 
-pub fn xor_stream(buf: &mut [u8], ke: &[u8; 32]) {
-    for (i, b) in buf.iter_mut().enumerate() {
-        *b ^= ke[i % ke.len()];
-    }
+pub fn cipher(k: &[u8; 32]) -> ChaCha20Poly1305 {
+    ChaCha20Poly1305::new(Key::from_slice(k))
 }
 
 pub fn encrypt_blob(
@@ -157,13 +149,6 @@ pub fn decrypt_blob(
     ct: &[u8],
 ) -> Result<Vec<u8>, ()> {
     c.decrypt(Nonce::from_slice(nonce), Payload { msg: ct, aad }).map_err(|_| ())
-}
-
-pub fn mac_tag(c: &ChaCha20Poly1305, aad: &[u8]) -> Result<[u8; TAG_LEN], ()> {
-    let v = encrypt_blob(c, &ZERO12, aad, &[])?;
-    let mut t = [0u8; TAG_LEN];
-    t.copy_from_slice(&v);
-    Ok(t)
 }
 
 pub fn check_mac(c: &ChaCha20Poly1305, tag: &[u8], aad: &[u8]) -> Result<(), ()> {
@@ -250,6 +235,7 @@ fn read_index_inner(
             disk: u64::from_le_bytes(disk_b),
             orig: u64::from_le_bytes(orig_b),
             nonce: Some(nonce),
+            blocks: None,
         });
     }
 

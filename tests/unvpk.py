@@ -17,7 +17,7 @@ Public API mirrors the C ABI 1:1 but in a pythonic form:
         blob = a.read("sub/data.bin")
 
 Errors are raised as :class:`UnvpkError` carrying the numeric code and the
-ERR_* name. GPAK v1/v2/v3 archives are supported; v2/v3 require the same key
+ERR_* name. GPAK v1-v4 archives are supported; encrypted ones require the same key
 that ``vpk.exe pack --key`` used; pass it as ``str`` (utf-8) or ``bytes``.
 """
 
@@ -109,7 +109,7 @@ def _ensure_dll():
 
 
 def version() -> int:
-    """Version indicator exported by the DLL (0x300 = GPAK v3, v2/v1 readable)."""
+    """Version indicator exported by the DLL (0x400 = GPAK v4, older ones readable)."""
     return _ensure_dll()[6]()
 
 

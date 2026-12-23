@@ -217,9 +217,9 @@ python -m pytopyx embed demo/json-viewer/run.py -o dist \
 | `--windowed` | link as a Windows **GUI** executable: no console window (PE subsystem 2 - WINDOWS) |
 | `--console` | link as a **console** executable (default; PE subsystem 3 - CONSOLE); the counterpart of `--windowed` |
 | `--skip-libs PKG` | module-name prefix to **never** ship or expand during auto-collection (e.g. `--skip-libs tornado --skip-libs gevent`). Prunes optional toolkits the app never uses; a hard top-level import of a skipped module is an auto-collection error. **Repeatable** |
-| `--pack-assets` | pack every `--data` directory into `dist\_resources\<stem>\<stem>.pak` (GPAK v3: ChaCha20-Poly1305 + zstd) and ship the reader DLLs under a hidden `_resources\vpk\`. Unpacked `--data` copies are never written. The embedded `_pytopyx_assets` module also patches pygame loaders (image/font/mixer) so game asset paths read straight out of the paks in-process, and makes `open`, `os.stat`, `os.listdir` and `os.path.isfile/isdir/exists` see the packed files. C libraries that open files themselves, `os.scandir`, `os.walk` and `glob` do not see them |
+| `--pack-assets` | pack every `--data` directory into `dist\_resources\<stem>\<stem>.pak` (GPAK v4: ChaCha20-Poly1305 + zstd) and ship the reader DLLs under a hidden `_resources\vpk\`. Unpacked `--data` copies are never written. The embedded `_pytopyx_assets` module also patches pygame loaders (image/font/mixer) so game asset paths read straight out of the paks in-process, and makes `open`, `os.stat`, `os.listdir` and `os.path.isfile/isdir/exists` see the packed files. C libraries that open files themselves, `os.scandir`, `os.walk` and `glob` do not see them |
 | `--assets-mode serve\|extract\|none` | how the generated `_pytopyx_assets` module exposes the paks: `serve` = loopback HTTP server over `assetsrv.dll` (default); `extract` = materialize into a per-run temp dir via `unvpk.dll` and return a `file://` URI; `none` = disable paking entirely. The in-process pygame shim works in any mode |
-| `--vpk-key KEY` | GPAK v3 encryption key (also: `PYTOPYX_VPK_KEY` env). Optional with `--pack-assets` — a fresh 256-bit key is auto-generated otherwise. The key ends up inside the program and can be extracted from it. **Use a fixed key for reproducible, relockable builds** |
+| `--vpk-key KEY` | GPAK v4 encryption key (also: `PYTOPYX_VPK_KEY` env). Optional with `--pack-assets` — a fresh 256-bit key is auto-generated otherwise. The key ends up inside the program and can be extracted from it. **Use a fixed key for reproducible, relockable builds** |
 | `--vpk VEXE` | path to the `vpk.dll` packer (default: `tooling\vpk.dll`, else a `target\release\` build; env `PYTOPYX_VPK`) |
 | `--vpk-level N` | zstd compression level for paking (default: 9) |
 | `--assets-dll DLL` | path to `assetsrv.dll` HTTP server (env `PYTOPYX_SERVE_DLL`) |
@@ -437,7 +437,7 @@ python -m pytopyx clean-temp --older-than 14
 
 ---
 
-## Protected assets (GPAK v3)
+## Protected assets (GPAK v4)
 
 Assets given via `--data` are, by default, copied next to the exe as plain
 readable files. To ship them as a single encrypted-and-compressed archive use
@@ -450,8 +450,9 @@ python -m pytopyx embed demo/json-viewer/run.py -o dist \
 ```
 
 Each `--data` directory is packed into `dist\_resources\<stem>\<stem>.pak` in
-**GPAK v3** (ChaCha20-Poly1305 + zstd; magic and entry count masked, index encrypted with
-the salt-derived key, every blob MAC'd). Each pak sits in the folder named
+**GPAK v4** (zstd + ChaCha20-Poly1305: the file list and the files are encrypted and
+authenticated, files are split into 256 KB blocks, so seeking in audio and video
+does not unpack the whole file; data that does not compress is stored as is). Each pak sits in the folder named
 after its data stem, and the unpacked source files are never copied into the
 output.
 
@@ -468,7 +469,7 @@ dist\
   _libs\               ← reachable third-party code (bytecode / C extensions)
   _resources\
     frontend\
-      frontend.pak     ← GPAK v3, entries "frontend/index.html" (stem-prefixed)
+      frontend.pak     ← GPAK v4, entries "frontend/index.html" (stem-prefixed)
     sounds\
       sounds.pak
     locale\

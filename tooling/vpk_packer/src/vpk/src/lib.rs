@@ -3,13 +3,13 @@
 //! In-process replacement for the standalone `vpk.exe`: the host application
 //! (PyToPyX) loads this DLL via `ctypes` and calls [`vpk_pack`], so packing
 //! needs no child process while producing byte-identical GPAK archives (the
-//! writer is the same `pack` module the CLI uses). Keyed archives are GPAK v3;
-//! keyless archives remain GPAK v1.
+//! writer is the same `pack` module the CLI uses). Archives are GPAK v4,
+//! encrypted when a key is given.
 //!
 //! Exports:
 //!   vpk_pack(input_dir, output_pak, key, key_len, level) -> i32
 //!   vpk_error_code() -> i32      last error code of the calling thread
-//! vpk_version() -> i32   API version ((3 << 8) = 0x300 for the GPAK v3 writer)
+//! vpk_version() -> i32   API version ((4 << 8) = 0x400 for the GPAK v4 writer)
 //!
 //! Error codes:
 //!   -1  ERR_ARG    bad argument (null/empty path, level out of 1..=19)
@@ -36,7 +36,7 @@ const ERR_PACK: i32 = -13;
 const ERR_SIZE: i32 = -14;
 const ERR_PANIC: i32 = -99;
 
-const API_VERSION: i32 = 0x300;
+const API_VERSION: i32 = 0x400;
 const MIN_LEVEL: i32 = 1;
 const MAX_LEVEL: i32 = 19;
 
@@ -80,18 +80,13 @@ fn pack_inner(
         return Err(ERR_ARG);
     }
     let files = pack::list_files(input_dir).map_err(pack_code)?;
-    let (records, keyed) = pack::pack_files(&files, level, key, None).map_err(pack_code)?;
-    match &keyed {
-        Some((salt, k, ke)) => {
-            pack::write_v3_inner(&records, output_path, *salt, k, ke).map_err(|_| ERR_IO)
-        }
-        None => pack::write_v1_inner(&records, output_path).map_err(|_| ERR_IO),
-    }
+    let packed = pack::pack_files(&files, level, key, None).map_err(pack_code)?;
+    packed.write(output_path).map_err(|_| ERR_IO)
 }
 
-/// Pack *input_dir* into the GPAK archive *output_pak*. When *key* is given
-/// the archive is GPAK v3 (ChaCha20-Poly1305, encrypted index); otherwise
-/// plain GPAK v1. Returns 0 on success, a negative error code otherwise.
+/// Pack *input_dir* into the GPAK v4 archive *output_pak*, encrypted with
+/// ChaCha20-Poly1305 when *key* is given. Returns 0 on success, a negative
+/// error code otherwise.
 #[no_mangle]
 pub extern "C" fn vpk_pack(
     input_dir: *const c_char,
@@ -132,7 +127,7 @@ pub extern "C" fn vpk_error_code() -> i32 {
     LAST_CODE.with(|c| c.get())
 }
 
-/// API version: `(3 << 8)` for the GPAK v3 writer.
+/// API version: `(4 << 8)` for the GPAK v4 writer.
 #[no_mangle]
 pub extern "C" fn vpk_version() -> i32 {
     API_VERSION

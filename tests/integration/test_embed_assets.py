@@ -1,4 +1,4 @@
-"""Integration tests for protected assets: real GPAK v3 archives packed with
+"""Integration tests for protected assets: real GPAK v4 archives packed with
 the in-process native packer (``vpk.dll``) and served through the real
 ``assetsrv.dll`` / ``unvpk.dll``.
 
@@ -52,6 +52,7 @@ def _write_frontend(root: pathlib.Path) -> None:
     (data / "main.txt").write_text("hello payload", encoding="utf-8")
     (data / "sub" / "code.json").write_text('{"ok": true}', encoding="utf-8")
     (data / "sub" / "data.bin").write_bytes(b"\x00\x01\x02" * 100)
+    (data / "empty.txt").write_bytes(b"")
 
 
 def _pack(root: pathlib.Path, key: str = KEY) -> pathlib.Path:
@@ -66,16 +67,17 @@ def _pack(root: pathlib.Path, key: str = KEY) -> pathlib.Path:
 
 @pytest.mark.skipif(not _HAS_TOOLS, reason="need vpk.dll + unvpk.dll under tooling/")
 class TestGpakPack:
-    def test_v3_archive_reads_back_with_key(self):
+    def test_archive_reads_back_with_key(self):
         root = _scratch()
         pak = _pack(root)
         sys.path.insert(0, str(ROOT / "tests"))
         from unvpk import Unvpk, version
 
-        assert version() == 0x300
+        assert version() == 0x400
         with Unvpk(str(pak), key=KEY) as a:
             names = sorted(a.list())
             assert names == [
+                "frontend/empty.txt",
                 "frontend/main.txt",
                 "frontend/sub/code.json",
                 "frontend/sub/data.bin",
@@ -220,7 +222,15 @@ class TestGeneratedAssetsModule:
         assert (root / "frontend" / "sub" / "code.json").read_text(
             encoding="utf-8") == '{"ok": true}'
         assert (root / "frontend" / "sub" / "data.bin").read_bytes() == b"\x00\x01\x02" * 100
+        assert (root / "frontend" / "empty.txt").read_bytes() == b""
         assert mod.start() == uri  # cached
+
+    def test_resolve_reads_from_the_archive(self, monkeypatch):
+        monkeypatch.setenv("PYTOPYX_ASSETS_DIR", str(self._make_resources()))
+        mod = self._load(_scratch(), "serve")
+        assert mod.resolve("frontend/main.txt").read() == b"hello payload"
+        assert mod.resolve("frontend/empty.txt").read() == b""
+        assert mod.resolve("frontend/none.txt") is None
 
     def test_tampered_reader_refused_before_load(self, monkeypatch):
         resources = self._make_resources()
@@ -276,7 +286,6 @@ def test_exe_reads_packed_files_as_usual(tmp_path):
     if find_compiler() is None:
         pytest.skip("no C compiler")
     _write_frontend(tmp_path)
-    (tmp_path / "frontend" / "empty.txt").write_bytes(b"")
     (tmp_path / "app.py").write_text(
         "import os, sys\n"
         "from pathlib import Path\n"

@@ -245,7 +245,7 @@ def build_embed(
         error (matches the Nuitka "nofollow" behaviour).
     pack_assets : bool
         When True, every *data* directory is packed via the in-process native
-        packer (``vpk.dll``) into ``_resources\\<stem>\\<stem>.pak`` (GPAK v3:
+        packer (``vpk.dll``) into ``_resources\\<stem>\\<stem>.pak`` (GPAK v4:
         ChaCha20-Poly1305 + zstd, entries stored with their ``<stem>/`` prefix
         so the asset server can resolve them).  The unpacked ``--data`` copies
         are never written; the reads go through the encrypted archives only.
@@ -256,7 +256,7 @@ def build_embed(
         paks via ``unvpk.dll`` into a per-run temp dir and returns a
         ``file://`` URI; ``"none"``: packing is disabled.
     vpk_key : str, optional
-        GPAK v3 encryption key.  All paks are v3 (signed, index encrypted);
+        GPAK v4 encryption key.  All paks are v4 (authenticated, index encrypted);
         without a key the pack step raises :class:`CompilerError`.  The key is
         baked into the compiled exe as a constant.
     vpk : str | Path, optional
@@ -619,7 +619,7 @@ def _build_embed(
         if not vpk_key:
             vpk_key = _auto_generate_key()
             log_entries.append(
-                "auto-generated GPAK v3 key (baked into the exe); pass "
+                "auto-generated GPAK v4 key (baked into the exe); pass "
                 "--vpk-key to reuse it across rebuilds"
             )
         if assets_mode in ("serve", "extract"):
@@ -850,7 +850,7 @@ def _build_embed(
 
     # Bundle extra non-Python assets (frontends, configs, ...).  Without
     # --pack-assets each path is copied as-is preserving its top-level name.
-    # With it, every *directory* is archived into a GPAK v3 pak under
+    # With it, every *directory* is archived into a GPAK v4 pak under
     # _resources\ (entries stored with the "<stem>/" prefix so assetsrv's
     # exact full-path routing resolves them) and the reader DLLs are shipped
     # hidden in _resources\vpk\.
@@ -928,7 +928,7 @@ def _build_embed(
             pak_path = pak_dir / f"{stem}.pak"
             _pack_data_dir(work, data_src, pak_path, vpk_tool, _derive_vpk_key(vpk_key), vpk_level)
             log_entries.append(
-                f"packed data: {data_src} -> {pak_path} (GPAK v3, zstd level "
+                f"packed data: {data_src} -> {pak_path} (GPAK v4, zstd level "
                 f"{vpk_level})"
             )
 

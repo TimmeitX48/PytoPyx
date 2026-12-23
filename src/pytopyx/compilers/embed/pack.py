@@ -224,7 +224,7 @@ def _copy_data_dir(src: Path, dest: Path) -> None:
 
 
 def _auto_generate_key() -> str:
-    """Random 256-bit GPAK v3 key (hex).  Auto-used when --pack-assets is
+    """Random 256-bit GPAK v4 key (hex).  Auto-used when --pack-assets is
     given without --vpk-key, so a universal ptp build needs no secret
     plumbing: the key rides along baked into the exe."""
     return os.urandom(32).hex()
@@ -248,7 +248,7 @@ def _pack_data_dir(
     key: str,
     level: int,
 ) -> None:
-    """Pack *data_src* into the GPAK v3 archive *pak_path* through *vpk_dll*.
+    """Pack *data_src* into the GPAK v4 archive *pak_path* through *vpk_dll*.
 
     The archive is produced from a staging folder shaped ``<stem>/<stem>/...``
     so every entry is stored under its stem prefix (``frontend/index.html``);
