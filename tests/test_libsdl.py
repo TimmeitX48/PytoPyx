@@ -1,0 +1,444 @@
+"""Offline tests for ``pytopyx.libsdl`` (PyPI JSON mini-resolver).
+
+The resolver talks to a fake PyPI index built on disk; ``file://`` URLs and a
+temporary ``PYTOPYX_LIBS_DIR`` keep every test hermetic (no network at all).
+
+One end-to-end ``build_embed`` test proves that installed libraries are
+auto-included in real embed builds; it needs a C compiler and is skipped
+otherwise (same guard as ``tests/integration/test_embed.py``).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import os
+import subprocess
+import sys
+import tarfile
+import time
+import urllib.error
+import urllib.request
+import zipfile
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from pytopyx import libsdl
+
+
+def _wheel_bytes(dist: str, version: str, payload: dict, data_payload: "dict | None" = None) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(f"{dist}-{version}.dist-info/METADATA", f"Name: {dist}\nVersion: {version}\n")
+        zf.writestr(f"{dist}-{version}.dist-info/WHEEL", "Wheel-Version: 1.0\n")
+        for rel, data in (payload or {}).items():
+            zf.writestr(rel, data)
+        for rel, data in (data_payload or {}).items():
+            zf.writestr(f"{dist}-{version}.data/purelib/{rel}", data)
+    return buf.getvalue()
+
+
+def _sdist_bytes(name: str, version: str, payload: dict) -> bytes:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+        for rel, data in payload.items():
+            raw = io.BytesIO(data if isinstance(data, bytes) else data.encode())
+            info = tarfile.TarInfo(f"{name}-{version}/{rel}")
+            info.size = len(raw.getvalue())
+            tf.addfile(info, raw)
+    return buf.getvalue()
+
+
+def _add_pkg(
+    root: Path,
+    name: str,
+    version: str,
+    payload: "dict | None" = None,
+    deps: "list[str] | None" = None,
+    data_payload: "dict | None" = None,
+    tags: "tuple | None" = None,
+    version_redirect: "str | None" = None,
+    sdist: "dict | None" = None,
+) -> None:
+    tags = tags or (f"cp{libsdl.sys_minor()}", f"cp{libsdl.sys_minor()}", libsdl._target()["platform"])
+    files_dir = root / "files"
+    files_dir.mkdir(parents=True, exist_ok=True)
+    filename = f"{name}-{version}-{'-'.join(tags)}.whl"
+    body = _wheel_bytes(name, version, payload or {f"{name}/__init__.py": b"VALUE = 'ok'\n"}, data_payload)
+    (files_dir / filename).write_bytes(body)
+    informative_ver = version_redirect or version
+    pypi_dir = root / "pypi" / name
+    pypi_dir.mkdir(parents=True, exist_ok=True)
+    release_name = informative_ver
+    entry = {
+        "filename": filename,
+        "packagetype": "bdist_wheel",
+        "url": (files_dir / filename).as_uri(),
+        "digests": {"sha256": hashlib.sha256(body).hexdigest()},
+    }
+    if sdist is not None:
+        sf = f"{name}-{informative_ver}.tar.gz"
+        sbody = _sdist_bytes(name, informative_ver, sdist)
+        (files_dir / sf).write_bytes(sbody)
+        entry = [
+            entry,
+            {
+                "filename": sf,
+                "packagetype": "sdist",
+                "url": (files_dir / sf).as_uri(),
+                "digests": {"sha256": hashlib.sha256(sbody).hexdigest()},
+            },
+        ]
+    releases = {release_name: entry if isinstance(entry, list) else [entry]}
+    info = {"name": name, "version": informative_ver, "requires_dist": deps or []}
+    (pypi_dir / "json").write_text(json.dumps({"info": info, "releases": releases}), encoding="utf-8")
+
+
+def _index(root: Path) -> str:
+    return root.as_uri()
+
+
+@pytest.fixture
+def libs_dir(tmp_path, monkeypatch):
+    d = tmp_path / "libs"
+    monkeypatch.setenv(libsdl.LIBS_ENVVAR, str(d))
+    return d
+
+
+class TestAliases:
+    def test_import_to_dist(self):
+        assert libsdl.import_to_dist("clr") == "pythonnet"
+        assert libsdl.import_to_dist("webview") == "pywebview"
+        assert libsdl.import_to_dist("PIL") == "pillow"
+        assert libsdl.import_to_dist("webview.gui.something") == "pywebview"
+        assert libsdl.import_to_dist("requests") == "requests"
+
+    def test_parse_requested(self):
+        assert libsdl._parse_requested("webview") == ("pywebview", "")
+        assert libsdl._parse_requested("pythonnet~=3.2") == ("pythonnet", "~=3.2")
+        assert libsdl._parse_requested("alpha>=9,<10") == ("alpha", ">=9,<10")
+
+
+class TestVersionAndMarkers:
+    def test_satisfies(self):
+        assert libsdl._satisfies("", "3.2.1")
+        assert libsdl._satisfies(">=1,<2", "1.5")
+        assert not libsdl._satisfies(">=1,<2", "2.0")
+        assert libsdl._satisfies("~=3.2", "3.2.1")
+        assert not libsdl._satisfies("~=3.2", "3.9")
+        assert libsdl._satisfies("==1.*", "1.7")
+        assert not libsdl._satisfies("==1.*", "2.0")
+        assert libsdl._satisfies("!=2.0,>=2", "2.1")
+        assert not libsdl._satisfies("!=2.*,>=2", "2.4")
+
+    def test_env_marker(self):
+        assert libsdl.env_marker("platform_system == 'Windows'") is True
+        assert libsdl.env_marker(f"sys_platform == '{sys.platform}'") is True
+        assert libsdl.env_marker(f"os_name == '{os.name}'") is True
+        assert libsdl.env_marker("python_version >= '3.8'") is True
+        assert libsdl.env_marker("python_version == '3.0'") is False
+        assert libsdl.env_marker("platform_machine == 'INVALID'" ) is False
+        assert libsdl.env_marker("extra == 'x'") is False
+        assert libsdl.env_marker("") is True
+
+    def test_compat_score(self):
+        own = f"cp{libsdl.sys_minor()}"
+        plat = libsdl._target()["platform"]
+        assert libsdl._compat_score(own, own, plat) == 150
+        assert libsdl._compat_score(own, "abi3", plat) == 140
+        assert libsdl._compat_score(own, "none", plat) == 130
+        assert libsdl._compat_score("cp311", "abi3", plat) == 125
+        assert libsdl._compat_score("py3", "none", "any") == 90
+        assert libsdl._compat_score("py3", "none", plat) == 105
+        assert libsdl._compat_score("cp311", "cp311", plat) is None
+        latin = "win_amd64" if os.name == "nt" else "linux_x86_64"
+        unknown = "linux_x86_64" if os.name == "nt" else "win_amd64"
+        assert libsdl._compat_score(own, own, latin) == 150
+        assert libsdl._compat_score(own, own, unknown) is None
+        # multi-tag wheels: cp312-rich python + exact plat beat py3 metawheels
+        assert libsdl._compat_score(
+            "cp310.cp311.cp312", "none", "win32.win_amd64"
+        ) == 130
+        # exact platform beats a runnable-but-older one
+        other = "win_amd64" if os.name == "nt" and plat == "win_amd64" else latin
+        if plat == "win_amd64":
+            assert libsdl._compat_score(own, own, "win32") < libsdl._compat_score(own, own, "win_amd64")
+
+
+class TestFetch:
+    def test_fetch_single(self, tmp_path, libs_dir):
+        _add_pkg(tmp_path, "alpha", "1.0")
+        got = libsdl.fetch(["alpha"], index=_index(tmp_path))
+        assert "alpha" in got
+        assert (libs_dir / "alpha" / "__init__.py").is_file()
+        meta = libsdl.list_installed()
+        assert meta["alpha"]["version"] == "1.0"
+        assert libsdl.installed_dir() == libs_dir
+
+    def test_fetch_alias(self, tmp_path, libs_dir):
+        _add_pkg(tmp_path, "pythonnet", "3.2.1")
+        got = libsdl.fetch(["clr"], index=_index(tmp_path))
+        assert "pythonnet" in got
+        assert (libs_dir / "pythonnet" / "__init__.py").is_file()
+
+    def test_fetch_transitive_deps_and_markers(self, tmp_path, libs_dir):
+        _add_pkg(tmp_path, "alpha", "1.0", deps=[
+            "btest>=1",
+            "ctest; platform_system == 'Windows'",
+            "dtest; extra == 'x'",
+        ])
+        _add_pkg(tmp_path, "btest", "2.5")
+        _add_pkg(tmp_path, "ctest", "0.1")
+        _add_pkg(tmp_path, "dtest", "9.9")
+        got = libsdl.fetch(["alpha"], index=_index(tmp_path))
+        assert "alpha" in got and "btest" in got
+        meta = libsdl.list_installed()
+        assert "dtest" not in meta  # extra markers never install
+        assert ("ctest" in meta) == (os.name == "nt")
+
+    def test_fetch_spec_selects_newest_compatible(self, tmp_path, libs_dir):
+        _add_pkg(tmp_path, "delta", "8.0")
+        _add_pkg(tmp_path, "delta", "9.2")
+        libsdl.fetch(["delta>=9"], index=_index(tmp_path))
+        assert libsdl.list_installed()["delta"]["version"] == "9.2"
+
+    def test_fetch_no_compatible_wheel_raises(self, tmp_path, libs_dir):
+        plat = "linux_x86_64" if os.name == "nt" else "win_amd64"
+        tags = (f"cp{libsdl.sys_minor()}", f"cp{libsdl.sys_minor()}", plat)
+        _add_pkg(tmp_path, "alien", "1.0", tags=tags)
+        with pytest.raises(libsdl.LibsError):
+            libsdl.fetch(["alien"], index=_index(tmp_path))
+
+    def test_fetch_installs_sdist_fallback(self, tmp_path, libs_dir):
+        _add_pkg(tmp_path, "alpha", "1.0", deps=["sdistpkg"])
+        _add_pkg(
+            tmp_path, "sdistpkg", "0.1.0",
+            sdist={"sdistpkg/__init__.py": b"VALUE = 'sd'\n"},
+        )
+        got = libsdl.fetch(["alpha"], index=_index(tmp_path))
+        assert "alpha" in got and "sdistpkg" in got
+        assert (libs_dir / "sdistpkg" / "__init__.py").is_file()
+
+    def test_fetch_skips_unusable_dependency(self, tmp_path, libs_dir, capsys):
+        _add_pkg(tmp_path, "alpha", "1.0", deps=["inert"])
+        inert = tmp_path / "pypi" / "inert"
+        inert.mkdir(parents=True)
+        # release exists but provides no importable package at all
+        tar = io.BytesIO()
+        with tarfile.open(fileobj=tar, mode="w:gz") as tf:
+            raw = io.BytesIO(b"just a readme")
+            info = tarfile.TarInfo("inert-0.1.0/README.txt")
+            info.size = len(raw.getvalue())
+            tf.addfile(info, raw)
+        blob = tar.getvalue()
+        (tmp_path / "files").mkdir(parents=True, exist_ok=True)
+        (tmp_path / "files" / "inert-0.1.0.tar.gz").write_bytes(blob)
+        (inert / "json").write_text(json.dumps({
+            "info": {"name": "inert", "version": "0.1.0", "requires_dist": []},
+            "releases": {"0.1.0": [
+                {"filename": "inert-0.1.0.tar.gz", "packagetype": "sdist",
+                 "url": (tmp_path / "files" / "inert-0.1.0.tar.gz").as_uri(),
+                 "digests": {"sha256": hashlib.sha256(blob).hexdigest()}}
+            ]},
+        }), encoding="utf-8")
+        got = libsdl.fetch(["alpha"], index=_index(tmp_path))
+        assert "alpha" in got
+        assert "inert" not in libsdl.list_installed()
+        assert "warning" in capsys.readouterr().out
+
+    def test_fetch_upgrade_replaces_and_cleans(self, tmp_path, libs_dir):
+        _add_pkg(tmp_path, "gamma", "1.0", payload={"gamma/value.txt": b"old"})
+        libsdl.fetch(["gamma"], index=_index(tmp_path))
+        assert (libs_dir / "gamma" / "value.txt").read_bytes() == b"old"
+        _add_pkg(tmp_path, "gamma", "2.0", payload={"gamma/value.txt": b"new", "gamma/extra.txt": b"x"})
+        libsdl.upgrade("gamma", index=_index(tmp_path))
+        meta = libsdl.list_installed()
+        assert meta["gamma"]["version"] == "2.0"
+        assert (libs_dir / "gamma" / "value.txt").read_bytes() == b"new"
+        assert not (libs_dir / "gamma" / "old-removed.txt").exists()
+
+    def test_unpack_flattens_data_purelib(self, tmp_path, libs_dir):
+        _add_pkg(
+            tmp_path, "flat", "1.0",
+            data_payload={"flatroot.py": b"ROOT = 1\n"},
+        )
+        libsdl.fetch(["flat"], index=_index(tmp_path))
+        assert (libs_dir / "flatroot.py").is_file()
+
+    def test_remove_cleans_files_and_manifest(self, tmp_path, libs_dir):
+        _add_pkg(tmp_path, "zeta", "1.0")
+        _add_pkg(tmp_path, "eta", "2.0")
+        libsdl.fetch(["zeta", "eta"], index=_index(tmp_path))
+        removed = libsdl.remove("zeta")
+        assert removed == ["zeta"]
+        assert not (libs_dir / "zeta").exists()
+        assert "zeta" not in libsdl.list_installed()
+        assert "eta" in libsdl.list_installed()
+
+
+class TestGraphDigest:
+    def test_manifest_digest_changes_on_install(self, tmp_path, libs_dir):
+        assert libsdl.manifest_digest() == ""
+        before = libsdl.installed_dir()
+        assert before is None
+        _add_pkg(tmp_path, "theta", "1.0")
+        libsdl.fetch(["theta"], index=_index(tmp_path))
+        after = libsdl.manifest_digest()
+        assert len(after) == 64 and after != ""
+        assert libsdl.installed_dir() == libs_dir
+
+
+class TestLocking:
+    def test_lock_released_after_fetch(self, tmp_path, libs_dir):
+        _add_pkg(tmp_path, "alpha", "1.0")
+        libsdl.fetch(["alpha"], index=_index(tmp_path))
+        assert not (libs_dir / libsdl._LOCKS_DIR / libsdl._LOCK_FILE).exists()
+
+    def test_live_lock_blocks_concurrent_fetch(self, tmp_path, libs_dir, monkeypatch):
+        lock_dir = libs_dir / libsdl._LOCKS_DIR
+        lock_dir.mkdir(parents=True)
+        (lock_dir / libsdl._LOCK_FILE).write_text(f"{os.getpid()}\n", encoding="utf-8")
+        monkeypatch.setattr(libsdl, "_LOCK_WAIT", 0.0)
+        _add_pkg(tmp_path, "alpha", "1.0")
+        with pytest.raises(libsdl.LibsError, match="lock"):
+            libsdl.fetch(["alpha"], index=_index(tmp_path))
+        assert (lock_dir / libsdl._LOCK_FILE).exists()  # foreign lock untouched
+
+    def test_stale_lock_is_broken(self, tmp_path, libs_dir):
+        lock_dir = libs_dir / libsdl._LOCKS_DIR
+        lock_dir.mkdir(parents=True)
+        lock = lock_dir / libsdl._LOCK_FILE
+        lock.write_text("999999\n", encoding="utf-8")
+        old = time.time() - (libsdl._LOCK_STALE * 2)
+        os.utime(lock, (old, old))
+        _add_pkg(tmp_path, "alpha", "1.0")
+        libsdl.fetch(["alpha"], index=_index(tmp_path))
+        assert "alpha" in libsdl.list_installed()
+        assert not lock.exists()  # released by the new owner
+
+
+class TestRobustness:
+    def test_corrupt_manifest_recovers_on_install(self, tmp_path, libs_dir, capsys):
+        lp = libs_dir / libsdl.MANIFEST
+        lp.parent.mkdir(parents=True)
+        lp.write_text("{ this is not json", encoding="utf-8")
+        assert libsdl.list_installed() == {}
+        assert "corrupt" in capsys.readouterr().err
+        _add_pkg(tmp_path, "alpha", "1.0")
+        libsdl.fetch(["alpha"], index=_index(tmp_path))
+        assert "alpha" in libsdl.list_installed()
+        assert isinstance(json.loads(lp.read_text(encoding="utf-8")), dict)
+
+    def test_failed_upgrade_preserves_previous_install(self, tmp_path, libs_dir):
+        _add_pkg(tmp_path, "gamma", "1.0", payload={"gamma/value.txt": b"old"})
+        libsdl.fetch(["gamma"], index=_index(tmp_path))
+        # simulate a mirror that lists 2.0 but whose wheel URL is dead
+        files_dir = tmp_path / "files"
+        (tmp_path / "pypi" / "gamma").mkdir(parents=True, exist_ok=True)
+        (tmp_path / "pypi" / "gamma" / "json").write_text(json.dumps({
+            "info": {"name": "gamma", "version": "2.0", "requires_dist": []},
+            "releases": {"1.0": [{
+                "filename": "gamma-1.0-cp312-cp312-win_amd64.whl",
+                "packagetype": "bdist_wheel",
+                "url": (files_dir / "gamma-1.0-cp312-cp312-win_amd64.whl").as_uri(),
+                "digests": {"sha256": "0" * 64},
+            }], "2.0": [{
+                "filename": "gamma-2.0-cp312-cp312-win_amd64.whl",
+                "packagetype": "bdist_wheel",
+                "url": (files_dir / "missing-2.0.whl").as_uri(),
+                "digests": {"sha256": "0" * 64},
+            }]},
+        }), encoding="utf-8")
+        with pytest.raises(libsdl.LibsError):
+            libsdl.upgrade("gamma", index=_index(tmp_path))
+        assert libsdl.list_installed()["gamma"]["version"] == "1.0"
+        assert (libs_dir / "gamma" / "value.txt").read_bytes() == b"old"
+        assert not [p.name for p in libs_dir.glob(".dl-*")]
+
+    def test_stale_temp_files_cleaned_not_fresh(self, tmp_path, libs_dir):
+        stale_file = libs_dir / ".dl-alpha-999.whl"
+        fresh_file = libs_dir / ".dl-zeta-1.whl"
+        stale_dir = libs_dir / ".tmp-alpha-998"
+        stale_file.parent.mkdir(parents=True)
+        stale_file.write_bytes(b"x")
+        fresh_file.write_bytes(b"y")
+        stale_dir.mkdir()
+        (stale_dir / "part").write_bytes(b"z")
+        old = time.time() - (libsdl._STALE_TEMP * 2)
+        os.utime(stale_file, (old, old))
+        os.utime(stale_dir, (old, old))
+        _add_pkg(tmp_path, "alpha", "1.0")
+        libsdl.fetch(["alpha"], index=_index(tmp_path))
+        assert not stale_file.exists() and not stale_dir.exists()
+        assert fresh_file.exists()  # young leftovers belong to a live process
+
+    def test_reinstall_satisfied_is_noop(self, tmp_path, libs_dir):
+        _add_pkg(tmp_path, "alpha", "1.0")
+        libsdl.fetch(["alpha"], index=_index(tmp_path))
+        before = libsdl.manifest_digest()
+        libsdl.fetch(["alpha"], index=_index(tmp_path))
+        assert libsdl.manifest_digest() == before
+        libsdl.fetch(["alpha>=1"], index=_index(tmp_path))
+        assert libsdl.manifest_digest() == before
+
+    def test_partial_fetch_keeps_finished_packages(self, tmp_path, libs_dir):
+        _add_pkg(tmp_path, "alpha", "1.0")
+        with pytest.raises(libsdl.LibsError):
+            libsdl.fetch(["alpha", "missing-dist"], index=_index(tmp_path))
+        assert "alpha" in libsdl.list_installed()
+        assert (libs_dir / "alpha" / "__init__.py").is_file()
+
+    def test_unreachable_index_raises(self, tmp_path, libs_dir, monkeypatch):
+        def boom(req, timeout=None):
+            raise urllib.error.URLError("connection refused")
+
+        monkeypatch.setattr(urllib.request, "urlopen", boom)
+        with pytest.raises(libsdl.LibsError, match="cannot reach"):
+            libsdl.fetch(["alpha"], index="http://127.0.0.1:1")
+
+
+class TestEmbedAutoInclude:
+    def test_installed_lib_ships_into_embed_build(self, tmp_path, libs_dir):
+        from pytopyx.compilers import build_embed, find_compiler
+
+        if find_compiler() is None:
+            pytest.skip("no C compiler available on this machine")
+
+        (libs_dir / "mylib").mkdir(parents=True)
+        (libs_dir / "mylib" / "__init__.py").write_text("VALUE = 41\n", encoding="utf-8")
+        libsdl._write_layout({
+            "target": libsdl._target(),
+            "packages": {
+                "mylib": {
+                    "version": "1.0",
+                    "sha256": "",
+                    "dist_info": "mylib-1.0.dist-info",
+                    "files": ["mylib/__init__.py"],
+                }
+            },
+        })
+
+        main = tmp_path / "main.py"
+        main.write_text(
+            "import mylib\n"
+            "def main():\n"
+            "    print('answer', mylib.VALUE + 1)\n"
+            "main()\n",
+            encoding="utf-8",
+        )
+        out_dir = tmp_path / "dist"
+        exe = build_embed(
+            [main],
+            out_dir=out_dir,
+            mode="dir",
+            auto=True,
+            cache=False,
+        )
+        mylib_dir = out_dir / "_libs" / "mylib"
+        assert mylib_dir.exists(), sorted(p.name for p in (out_dir / "_libs").glob("*"))
+        result = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
+        assert result.returncode == 0, result.stderr
+        assert "answer 42" in result.stdout

@@ -1,0 +1,17 @@
+# Normalize line endings to LF in the repo; check out as native on Windows.
+* text=auto
+
+# Enforce LF in the working tree for these text formats regardless of OS.
+*.py text eol=lf
+*.toml text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.md text eol=lf
+*.txt text eol=lf
+*.ini text eol=lf
+*.json text eol=lf
+*.ps1 text eol=lf
+*.gitignore text
+
+# Inno Setup compiler: keep bytes intact, its .issig signatures depend on them.
+tooling/inno/** -text

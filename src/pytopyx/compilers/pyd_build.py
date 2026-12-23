@@ -1,0 +1,217 @@
+from __future__ import annotations
+
+import shutil
+import tempfile
+from pathlib import Path
+from typing import List, Optional
+
+from .discovery import (
+    NO_COMPILER_MESSAGE,
+    Compiler,
+    CompilerError,
+    PythonEnv,
+    find_compiler,
+    module_stem,
+    source_kind,
+)
+from .toolkit import (
+    _cythonize,
+    _mingw_import_lib,
+    _vcvarsall_for,
+    _work_dir,
+    _write_pxd_deps,
+    _check_reserved,
+)
+from ..translator import Translator
+from ..proc import run_tool
+
+
+
+"""Build native extension modules (.pyd) and whole packages from
+PyToPyX-generated Cython source, without setuptools or distutils."""
+
+def _link(compiler: Compiler, c_file: Path, out_pyd: Path) -> None:
+    py = PythonEnv.detect()
+    if compiler.kind == "gcc":
+        _compile_with_gcc(compiler, c_file, out_pyd, py)
+    elif compiler.kind == "cl":
+        _compile_with_msvc(compiler, c_file, out_pyd, py)
+    else:
+        raise CompilerError(f"unsupported compiler kind: {compiler.kind}")
+def build_pyd(
+    source: "str | Path",
+    out_dir: "str | Path",
+    compiler: "Optional[Compiler]" = None,
+    *,
+    exact: bool = False,
+) -> Path:
+    """Compile *source* (.py or .pyx) into ``<out_dir>/<stem>.pyd``.
+
+    ``exact`` ignores ``float`` annotations (see :class:`Translator`).
+    Returns the path of the freshly built extension module.
+    """
+    src = Path(source)
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    compiler = compiler or find_compiler()
+    if compiler is None:
+        raise CompilerError(NO_COMPILER_MESSAGE)
+
+    stem = module_stem(src)
+    kind = source_kind(src)
+    temp_work = False
+    if kind == "py":
+        # Sibling modules are not compiled along, so they cannot be cimported.
+        t = Translator(cross_module=False, trust_annotations=not exact)
+        t.translate(src, dest=None)
+        _check_reserved(t, src)
+        pyx_src = t.result_source
+        work = Path(tempfile.mkdtemp(prefix="pytopyx-build-"))
+        temp_work = True
+        pyx = work / (stem + ".pyx")
+        pyx.write_text(pyx_src, encoding="utf-8")
+        _write_pxd_deps(work, t.pxd_files)
+    elif kind == "pyx":
+        pyx = src.resolve()
+        work = pyx.parent
+    else:
+        raise CompilerError(
+            f"cannot determine whether {src.name} is Python or Cython source"
+        )
+
+    try:
+        c_file = work / (stem + ".c")
+        _cythonize(pyx, c_file, (work,) if kind == "py" else ())
+        out_pyd = out_dir / (stem + ".pyd")
+        _link(compiler, c_file, out_pyd)
+
+        if not out_pyd.is_file():
+            raise CompilerError(f"build finished but {out_pyd} was not produced")
+        return out_pyd
+    finally:
+        if temp_work:
+            shutil.rmtree(work, ignore_errors=True)
+def build_package(
+    package_dir: "str | Path",
+    out_dir: "str | Path",
+    compiler: "Optional[Compiler]" = None,
+) -> "List[Path]":
+    """Translate and compile every ``.py`` module of a package directory into a
+    ``.pyd`` each, wiring up cross-module ``cimport`` interfaces.
+
+    The built modules are laid out *as a real package* under ``out_dir``
+    (``out_dir/<pkgname>/<module>.pyd``), so dotted ``cimport pkg.mod`` and the
+    corresponding runtime imports resolve correctly against the compiled tree.
+
+    ``__init__.py`` is deliberately **not** compiled: Cython compiles it to a
+    ``.pyd`` exporting ``PyInit___init__``, which Python's ``import pkg`` does
+    not accept (it looks for ``PyInit_pkg``).  Instead the original ``__init__.py``
+    is copied through verbatim so the package root imports cleanly.
+
+    Returns the list of built ``.pyd`` paths.
+    """
+    with _work_dir("pytopyx_pkg_") as work:
+        return _build_package(package_dir, out_dir, compiler, work)
+def _build_package(
+    package_dir: "str | Path",
+    out_dir: "str | Path",
+    compiler: "Optional[Compiler]",
+    work: Path,
+) -> "List[Path]":
+    """Shared implementation of :func:`build_package` given a prepared *work*
+    directory that the caller owns (and cleans up)."""
+    pkg = Path(package_dir)
+    out_dir = Path(out_dir)
+    if not pkg.is_dir():
+        raise CompilerError(f"package directory not found: {pkg}")
+
+    compiler = compiler or find_compiler()
+    if compiler is None:
+        raise CompilerError(NO_COMPILER_MESSAGE)
+
+    sources = sorted(
+        p for p in pkg.glob("*.py")
+        if p.name not in ("run.py", "__init__.py")
+    )
+    if not sources:
+        raise CompilerError(f"no .py modules found in {pkg}")
+
+    pkg_name = pkg.name
+    pkg_out = out_dir / pkg_name
+    pkg_out.mkdir(parents=True, exist_ok=True)
+
+    # Keep __init__.py as a plain Python module: compiled .pyd init symbol
+    # (PyInit___init__) does not satisfy Python's ``import pkg``.
+    init_src = pkg / "__init__.py"
+    if init_src.is_file():
+        (pkg_out / "__init__.py").write_text(
+            init_src.read_text(encoding="utf-8"), encoding="utf-8"
+        )
+
+    # Pass A: translate every module, collecting the full set of .pxd deps so
+    # cross-file cimports resolve regardless of declaration order.
+    translated = {}  # stem -> (pyx_path, Translator)
+    all_pxds: dict = {}
+    for src in sources:
+        t = Translator()
+        t.translate(src, dest=None)
+        _check_reserved(t, src)
+        stem = module_stem(src)
+        pyx = work / (stem + ".pyx")
+        pyx.write_text(t.result_source, encoding="utf-8")
+        translated[stem] = (pyx, t)
+        all_pxds.update(t.pxd_files)
+    _write_pxd_deps(work, all_pxds)
+
+    # Pass B: compile and link each module.  Point the Cython include path at
+    # *work* so ``cimport pkg.mod`` resolves against the written ``.pxd`` tree.
+    built: List[Path] = []
+    for stem, (pyx, _) in translated.items():
+        c_file = work / (stem + ".c")
+        _cythonize(pyx, c_file, (work,))
+        out_pyd = pkg_out / (stem + ".pyd")
+        _link(compiler, c_file, out_pyd)
+        if not out_pyd.is_file():
+            raise CompilerError(f"build finished but {out_pyd} was not produced")
+        built.append(out_pyd)
+    return built
+def _compile_with_gcc(
+    compiler: Compiler, c_file: Path, out_pyd: Path, py: PythonEnv
+) -> None:
+    implib = _mingw_import_lib(compiler.cc, py)
+    cmd = [
+        str(compiler.cc),
+        "-shared",
+        "-s",
+        "-O2",
+        "-D", "NDEBUG",
+        "-D", "MS_WIN64",
+        "-I", str(py.include_dir),
+        str(c_file),
+        "-L", str(implib.parent),
+        f"-l{py.pyname}",
+        "-o", str(out_pyd),
+    ]
+    result = run_tool(cmd)
+    if result.returncode != 0:
+        raise CompilerError(
+            f"gcc failed:\n{result.stdout}\n{result.stderr}"
+        )
+def _compile_with_msvc(
+    compiler: Compiler, c_file: Path, out_pyd: Path, py: PythonEnv
+) -> None:
+    vcvars = _vcvarsall_for(compiler.cc)
+    pylib = py.libs_dir / f"{py.pyname}.lib"
+    command = (
+        f'call "{vcvars}" x64 >nul && '
+        f'"{compiler.cc}" /nologo /O2 /DNDEBUG /LD "{c_file}" '
+        f'/I "{py.include_dir}" "{pylib}" /Fe:"{out_pyd}"'
+    )
+    result = run_tool(
+        ["cmd", "/c", command]
+    )
+    if result.returncode != 0:
+        raise CompilerError(
+            f"MSVC cl failed:\n{result.stdout}\n{result.stderr}"
+        )

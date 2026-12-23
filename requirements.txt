@@ -1,0 +1,13 @@
+# Development / testing requirements for PyToPyX.
+#
+# Cython is the only required dependency and is installed with the package.
+# The rest are optional extras defined in pyproject.toml:
+#   - test : pytest           (core unit/parser suite)
+#   - cov  : pytest-cov       (coverage XML reports)
+#   - cython : numpy          (integration compile tests)
+#   - embed : pefile          (native DLL tracing for embed mode)
+#
+# Install everything with:
+#   pip install -e ".[all]"
+# or cherry-pick a subset, e.g.:
+#   pip install -e ".[test,cython,embed]"

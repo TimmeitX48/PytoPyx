@@ -1,0 +1,187 @@
+"""Runs builds on a background thread and reports them as events."""
+
+from __future__ import annotations
+
+import contextlib
+import queue
+import threading
+import traceback
+from pathlib import Path
+
+from .messages import tr
+
+
+class BuildCancelled(Exception):
+    """Raised inside the build when the user asks to stop it.
+
+    The exception unwinds the embed pipeline from the progress callback (the
+    next per-file/per-phase tick), so the stop is cooperative and best-effort
+    -- long external tools (link, GPAK pack) finish before the unwind.
+    """
+
+
+def resolve_compiler(prefer: str = "gcc", path: "str | None" = None):
+    """Pick a C compiler the same way the CLI does."""
+    from pytopyx.compilers import (
+        NO_COMPILER_MESSAGE,
+        CompilerError,
+        compiler_from_path,
+        find_compiler,
+    )
+
+    if path:
+        if not Path(path).exists():
+            raise CompilerError(tr("bad_compiler", path=path))
+        return compiler_from_path(path)
+    compiler = find_compiler(prefer)
+    if compiler is None:
+        raise CompilerError(NO_COMPILER_MESSAGE)
+    return compiler
+
+
+class CompilerScan(threading.Thread):
+    """Looks for C compilers off the UI thread; emits ("compilers", list)."""
+
+    def __init__(self, events: "queue.Queue") -> None:
+        super().__init__(daemon=True)
+        self._events = events
+
+    def run(self) -> None:
+        from pytopyx.compilers import discover_compilers
+
+        try:
+            found = [{"kind": c.kind, "name": c.name, "path": str(c.cc)}
+                     for c in discover_compilers()]
+        except Exception:
+            found = []
+        self._events.put(("compilers", found))
+
+
+class BuildWorker(threading.Thread):
+    """Runs a build in the background; emits tuples into ``events``.
+
+    Event tuples:
+        ("log", level, text),
+        ("status", text),
+        ("progress", fraction),
+        ("phase", phase, i, n),
+        ("done", out_path)   |   ("error", message)
+    """
+
+    def __init__(self, kwargs: dict, events: "queue.Queue") -> None:
+        super().__init__(daemon=True)
+        self._kwargs = dict(kwargs)
+        self._events = events
+        self._cancelled = threading.Event()
+        self._emit(("status", tr("find_compiler")))
+
+    def request_stop(self) -> None:
+        """Ask the running build to stop at the next progress tick."""
+        self._cancelled.set()
+
+    def _emit(self, ev: tuple) -> None:
+        self._events.put(ev)
+
+    def _on_progress(self, info: dict) -> None:
+        if self._cancelled.is_set():
+            raise BuildCancelled()
+        self._emit(
+            ("phase", info.get("phase", ""), info.get("i"), info.get("n"))
+        )
+
+    def run(self) -> None:
+        from pytopyx.compilers import CompilerError, build_embed
+
+        mode = self._kwargs.get("mode", "dir")
+        exact = bool(self._kwargs.pop("exact", False))
+        if mode == "pyx":  # the only target that needs no compiler
+            self._run_simple(lambda: self._translate(exact))
+            return
+        try:
+            compiler = resolve_compiler(
+                self._kwargs.pop("prefer", "gcc"),
+                self._kwargs.pop("compiler", None),
+            )
+        except Exception as exc:
+            self._emit(("phase", "done", None, None))
+            self._emit(("error", str(exc)))
+            return
+        self._emit(("log", "info", tr("compiler", name=compiler.name, path=compiler.cc)))
+        if mode == "pyd":
+            from pytopyx.compilers import build_pyd
+
+            self._emit(("phase", "compile", None, None))
+            self._run_simple(lambda: build_pyd(
+                self._main_file(), self._kwargs["out_dir"], compiler,
+                exact=exact))
+            return
+        cap = _Capture(self._emit)
+        try:
+            with contextlib.redirect_stdout(cap), contextlib.redirect_stderr(cap):
+                out_path = build_embed(
+                    compiler=compiler, progress=self._on_progress, **self._kwargs
+                )
+        except BuildCancelled:
+            self._emit(("phase", "done", None, None))
+            self._emit(("stopped", None))
+            return
+        except CompilerError as exc:
+            self._emit(("phase", "done", None, None))
+            self._emit(("error", str(exc)))
+            return
+        except Exception as exc:
+            tb = traceback.format_exc()
+            self._emit(("phase", "done", None, None))
+            self._emit(("log", "error", tb))
+            self._emit(("error", str(exc)))
+            return
+        cap.flush()
+        self._emit(("done", str(out_path)))
+
+
+    def _main_file(self) -> Path:
+        return Path(self._kwargs.get("main_module") or self._kwargs["sources"][0])
+
+    def _translate(self, exact: bool) -> Path:
+        from pytopyx.compilers import module_stem
+        from pytopyx.translator import Translator
+
+        source = self._main_file()
+        dest = Path(self._kwargs["out_dir"]) / (module_stem(source) + ".pyx")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        self._emit(("phase", "translate", None, None))
+        Translator(trust_annotations=not exact).translate(source, dest)
+        return dest
+
+    def _run_simple(self, job) -> None:
+        """Run a short single-step *job* and report its result."""
+        cap = _Capture(self._emit)
+        try:
+            with contextlib.redirect_stdout(cap), contextlib.redirect_stderr(cap):
+                out_path = job()
+        except Exception as exc:
+            self._emit(("error", str(exc)))
+            return
+        cap.flush()
+        self._emit(("done", str(out_path)))
+
+
+class _Capture:
+    """File-like object that streams complete lines to an event sink."""
+
+    def __init__(self, sink) -> None:
+        self._sink = sink
+        self._buf = ""
+
+    def write(self, s: str) -> int:
+        self._buf += s
+        while "\n" in self._buf:
+            line, self._buf = self._buf.split("\n", 1)
+            if line:
+                self._sink(("log", "info", line))
+        return len(s)
+
+    def flush(self) -> None:
+        if self._buf:
+            self._sink(("log", "info", self._buf.rstrip()))
+            self._buf = ""

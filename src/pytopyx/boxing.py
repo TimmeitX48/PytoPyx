@@ -1,0 +1,343 @@
+"""Keep C arithmetic out of the places where it differs from Python's.
+
+Cython evaluates an operator in C as soon as both operands have a C type --
+including literals and builtins such as ``len()`` or ``hash()``.  Most of the
+time the result is the same.  These cases differ, and :class:`Boxer` turns one
+operand into a Python object (``<object>(x)``) so that Python does the work:
+
+* integer arithmetic that could leave 64 bits (``hash(x) * 31``, ``i * i``);
+* ``//`` and ``%`` on doubles (``1.0 // 0.1`` is 9 in Python, 10 in C),
+  ``**``, shifts and bit operations;
+* expressions that pick one of several values of different types: Cython
+  converts them to a common C type, so ``max(0, x)`` would return ``0.0``.
+"""
+
+from __future__ import annotations
+
+import ast
+from typing import Dict, List, Optional, Tuple
+
+from .prover import INT64, MAX_LEN, FunctionFacts, FuncNode, ProvenTypes, const_int
+
+#: Marker call, printed as ``<object>(...)`` by the generator.
+OBJECT_MARK = "__ptp_object__"
+
+#: builtins Cython may turn into C code with a C result.
+_C_BUILTINS = frozenset(
+    "len ord hash abs float int bool isinstance issubclass callable hasattr "
+    "min max pow divmod round sum any all".split()
+)
+_PICKERS = frozenset({"min", "max"})
+_BOX_ARGS = frozenset({"pow", "divmod"})
+
+_NO_FACTS = FunctionFacts(None, "<module>")
+
+
+def boxed(node: ast.expr) -> ast.expr:
+    return ast.copy_location(
+        ast.Call(ast.Name(OBJECT_MARK, ast.Load()), [node], []), node
+    )
+
+
+class Boxer(ast.NodeTransformer):
+    """Rewrites a module whose functions carry their proven types."""
+
+    def __init__(self, types: ProvenTypes) -> None:
+        self.types = types
+        self.facts = _NO_FACTS
+
+    # -- scopes -------------------------------------------------------------
+    def _function(self, node):
+        node.decorator_list = [self.visit(d) for d in node.decorator_list]
+        self._defaults(node.args)
+        saved, self.facts = self.facts, node._ptp_facts
+        node.body = self._stmts(node.body)
+        self.facts = saved
+        return node
+
+    visit_FunctionDef = visit_AsyncFunctionDef = _function
+
+    def _defaults(self, args: ast.arguments) -> None:
+        args.defaults = [self.visit(d) for d in args.defaults]
+        args.kw_defaults = [d and self.visit(d) for d in args.kw_defaults]
+
+    def _stmts(self, stmts):
+        return [self.visit(s) for s in stmts]
+
+    def _untyped_scope(self, node):
+        """Names of an inner scope never refer to C variables."""
+        saved, self.facts = self.facts, _NO_FACTS
+        node = self.generic_visit(node)
+        self.facts = saved
+        return node
+
+    visit_ListComp = visit_SetComp = visit_DictComp = _untyped_scope
+    visit_GeneratorExp = _untyped_scope
+
+    def visit_Lambda(self, node):
+        self._defaults(node.args)
+        saved, self.facts = self.facts, _NO_FACTS
+        node.body = self.visit(node.body)
+        self.facts = saved
+        return node
+
+    def visit_ClassDef(self, node):
+        node.bases = [self.visit(b) for b in node.bases]
+        saved, self.facts = self.facts, _NO_FACTS
+        node.body = self._stmts(node.body)
+        self.facts = saved
+        return node
+
+    def visit_AnnAssign(self, node):  # annotations are left verbatim
+        node.target = self.visit(node.target)
+        if node.value is not None:
+            node.value = self.visit(node.value)
+        return node
+
+    def visit_match_case(self, node):  # patterns are not expressions
+        if node.guard is not None:
+            node.guard = self._test(node.guard)
+        node.body = self._stmts(node.body)
+        return node
+
+    # -- truth tests: mixed operand types are harmless there -------------------
+    def _test(self, node: ast.expr) -> ast.expr:
+        if isinstance(node, ast.BoolOp):
+            node.values = [self._test(v) for v in node.values]
+            return node
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+            node.operand = self._test(node.operand)
+            return node
+        return self.visit(node)
+
+    def _visit_tested(self, node):
+        node.test = self._test(node.test)
+        for field, value in ast.iter_fields(node):
+            if field == "test":
+                continue
+            if isinstance(value, list):
+                setattr(node, field, [self.visit(v) for v in value])
+            elif isinstance(value, ast.AST):
+                setattr(node, field, self.visit(value))
+        return node
+
+    visit_If = visit_While = visit_Assert = _visit_tested
+
+    # -- value-picking expressions --------------------------------------------
+    def _uniform(self, items: List[ast.expr]) -> List[ast.expr]:
+        kinds = [self.ckind(x) for x in items]
+        if len(set(kinds)) == 1 and kinds[0] in ("double", "int", "bint", "obj"):
+            return items
+        return [x if k == "obj" else boxed(x) for x, k in zip(items, kinds)]
+
+    def visit_BoolOp(self, node):
+        node.values = self._uniform([self.visit(v) for v in node.values])
+        return node
+
+    def visit_IfExp(self, node):
+        node.test = self._test(node.test)
+        node.body, node.orelse = self._uniform(
+            [self.visit(node.body), self.visit(node.orelse)]
+        )
+        return node
+
+    def visit_Call(self, node):
+        node = self.generic_visit(node)
+        if isinstance(node.func, ast.Name) and len(node.args) >= 2:
+            if not any(isinstance(a, ast.Starred) for a in node.args):
+                if node.func.id in _PICKERS:
+                    node.args = self._uniform(node.args)
+                elif node.func.id in _BOX_ARGS:
+                    node.args = [
+                        a if self.ckind(a) == "obj" else boxed(a) for a in node.args
+                    ]
+        return node
+
+    # -- arithmetic --------------------------------------------------------------
+    def visit_BinOp(self, node):
+        node = self.generic_visit(node)
+        if not self._c_safe(node.left, node.op, node.right):
+            # A boxed literal is still a constant to Cython, so box the
+            # operand that is not one.
+            # For ``**`` Cython looks through a cast on the left side.
+            if (
+                isinstance(node.op, ast.Pow)
+                or isinstance(node.left, ast.Constant)
+                or const_int(node.left) is not None
+            ):
+                node.right = boxed(node.right)
+            else:
+                node.left = boxed(node.left)
+        return node
+
+    def visit_UnaryOp(self, node):
+        if isinstance(node.op, ast.Not):
+            return self._test(node)
+        node = self.generic_visit(node)
+        if (
+            const_int(node) is None
+            and self.ckind(node.operand) in ("int", "bint", "?")
+            and self._interval(node.operand) is None
+        ):
+            node.operand = boxed(node.operand)
+        return node
+
+    def visit_AugAssign(self, node):
+        node = self.generic_visit(node)
+        t = node.target
+        typed = (
+            isinstance(t, ast.Name) and self.facts.kinds.get(t.id) == "float"
+            or self._is_float_attr(t)
+        )
+        if typed:
+            load = ast.parse(ast.unparse(t), mode="eval").body
+            if not self._c_safe(load, node.op, node.value):
+                if isinstance(node.op, ast.Pow):
+                    value = ast.BinOp(load, node.op, boxed(node.value))
+                else:
+                    value = ast.BinOp(boxed(load), node.op, node.value)
+                return ast.copy_location(ast.Assign([t], value), node)
+        elif isinstance(t, ast.Subscript) and self.ckind(t) == "double":
+            if isinstance(node.op, (ast.Pow, ast.FloorDiv, ast.Mod)):
+                node.value = boxed(node.value)
+        return node
+
+    def _c_safe(self, left: ast.expr, op: ast.operator, right: ast.expr) -> bool:
+        """May this operation be evaluated in C?"""
+        a, b = self.ckind(left), self.ckind(right)
+        if "obj" in (a, b):
+            return True  # a Python operation already
+        if isinstance(op, ast.Pow):
+            # C pow() may differ from Python's in the last digit; acceptable
+            # only for the explicit numeric mode and a plain exponent.
+            e = const_int(right)
+            return self.types.trust and a == "double" and e is not None and e >= 0
+        if isinstance(op, (ast.Add, ast.Sub, ast.Mult, ast.Div)) and "double" in (a, b):
+            return True
+        if "double" in (a, b):
+            return False
+        if self._interval(left) is None or self._interval(right) is None:
+            return False
+        if isinstance(op, ast.Div):
+            return all(
+                max(map(abs, self._interval(x))) < 2**53 for x in (left, right)
+            )
+        return self._combine(self._interval(left), op, self._interval(right)) is not None
+
+    @staticmethod
+    def _combine(a, op, b) -> Optional[Tuple[int, int]]:
+        if isinstance(op, ast.Add):
+            out = a[0] + b[0], a[1] + b[1]
+        elif isinstance(op, ast.Sub):
+            out = a[0] - b[1], a[1] - b[0]
+        elif isinstance(op, ast.Mult):
+            p = [x * y for x in a for y in b]
+            out = min(p), max(p)
+        elif isinstance(op, ast.FloorDiv):
+            m = max(map(abs, a)) + 1
+            out = -m, m
+        elif isinstance(op, ast.Mod):
+            m = max(map(abs, b))
+            out = -m, m
+        else:
+            return None
+        return out if -INT64 <= out[0] and out[1] <= INT64 else None
+
+    def _interval(self, node: ast.expr) -> Optional[Tuple[int, int]]:
+        """Bounds of a C integer expression, None when not provable."""
+        v = const_int(node)
+        if v is not None:
+            return (v, v) if abs(v) <= INT64 // 2 else None
+        if isinstance(node, ast.Constant) and isinstance(node.value, bool):
+            return 0, 1
+        if isinstance(node, ast.Name):
+            return self.facts.intervals.get(node.id)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            if self.types.is_builtin(node.func.id) and node.func.id not in self.facts.shadow:
+                return {
+                    "len": (0, MAX_LEN),
+                    "ord": (0, 0x10FFFF),
+                    "isinstance": (0, 1),
+                    "bool": (0, 1),
+                }.get(node.func.id)
+            return None
+        if isinstance(node, ast.UnaryOp):
+            if isinstance(node.op, ast.Not):
+                return 0, 1
+            r = self._interval(node.operand)
+            if r is None or isinstance(node.op, ast.UAdd):
+                return r
+            return (-r[1] - 1, -r[0]) if isinstance(node.op, (ast.USub, ast.Invert)) else None
+        if isinstance(node, ast.BinOp) and self.ckind(node) == "int":
+            a, b = self._interval(node.left), self._interval(node.right)
+            return self._combine(a, node.op, b) if a and b else None
+        return None
+
+    # -- what Cython sees -----------------------------------------------------------
+    def _is_float_attr(self, node: ast.AST) -> bool:
+        return (
+            isinstance(node, ast.Attribute)
+            and isinstance(node.value, ast.Name)
+            and node.value.id == self.facts.self_name
+            and node.attr in self.facts.self_attrs
+        )
+
+    def ckind(self, node: ast.expr) -> str:
+        """C-level kind: ``double``, ``int``, ``bint``, ``obj`` or ``?``."""
+        kinds: Dict[str, str] = self.facts.kinds
+        if isinstance(node, ast.Constant):
+            return {bool: "bint", int: "int", float: "double"}.get(
+                type(node.value), "obj"
+            )
+        if isinstance(node, ast.Name):
+            return {"float": "double", "index": "int"}.get(
+                kinds.get(node.id, ""), "obj"
+            )
+        if isinstance(node, ast.Attribute):
+            if self._is_float_attr(node):
+                return "double"
+            return "?" if node.attr == "shape" else "obj"
+        if isinstance(node, ast.Call):
+            f = node.func
+            if isinstance(f, ast.Name):
+                if f.id == OBJECT_MARK:
+                    return "obj"
+                if f.id in self.types.c_functions or f.id in _C_BUILTINS:
+                    return "?"
+                return "obj"
+            if self.types.c_functions and ast.unparse(f) in self.types.c_functions:
+                return "?"
+            if isinstance(f, ast.Attribute):
+                v = f.value
+                if isinstance(v, (ast.Constant, ast.JoinedStr)) or (
+                    isinstance(v, ast.Name) and v.id in kinds
+                ):
+                    return "?"  # str/list/dict methods are partly C functions
+            return "obj"
+        if isinstance(node, ast.BinOp):
+            a, b = self.ckind(node.left), self.ckind(node.right)
+            if "obj" in (a, b):
+                return "obj"
+            if isinstance(node.op, ast.Pow) or "?" in (a, b):
+                return "?"
+            if "double" in (a, b) or isinstance(node.op, ast.Div):
+                return "double"
+            return "int"
+        if isinstance(node, ast.UnaryOp):
+            if isinstance(node.op, ast.Not):
+                return "bint"
+            k = self.ckind(node.operand)
+            return "int" if k == "bint" else k
+        if isinstance(node, ast.Subscript):
+            v = node.value
+            if isinstance(v, ast.Name) and v.id in kinds:
+                return {"mv1": "double", "mv2": "double"}.get(kinds[v.id], "?")
+            if isinstance(v, (ast.Constant, ast.JoinedStr)):
+                return "?"
+            return "?" if self.ckind(v) == "?" else "obj"
+        # A tuple of numbers is a C struct to Cython.
+        if isinstance(
+            node, (ast.Compare, ast.BoolOp, ast.IfExp, ast.NamedExpr, ast.Tuple)
+        ):
+            return "?"
+        return "obj"

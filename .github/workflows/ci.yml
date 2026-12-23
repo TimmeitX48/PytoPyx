@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install package + test extras
+        run: pip install -e ".[test,cov]"
+      - name: Run test suite with coverage
+        run: pytest --cov=pytopyx --cov-report=term --cov-report=xml
+      - name: Upload coverage report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-${{ matrix.os }}
+          path: coverage.xml
+      # The linker-free unit suite never needs a C compiler; integration
+      # build tests skip automatically when a toolchain is unavailable, so
+      # this fast job is green on plain runners. A coverage threshold is not
+      # enforced (coverage is reported only, per project policy).
+
+  embed-build:
+    name: embed build (real Cython + compiler)
+    runs-on: windows-latest
+    if: github.event_name == 'workflow_dispatch'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install build + test extras
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[test,cython,embed]"
+      - name: Run full suite (incl. embed e2e builds)
+        run: pytest
+        env:
+          PYTHONPATH: src

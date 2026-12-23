@@ -1,0 +1,12 @@
+LIBRARY unvpk
+
+EXPORTS
+    unvpk_open         @1 NONAME
+    unvpk_read         @2 NONAME
+    unvpk_stat         @3 NONAME
+    unvpk_list         @4 NONAME
+    unvpk_close        @5 NONAME
+    unvpk_version      @6 NONAME
+    unvpk_error_code   @7 NONAME
+    unvpk_recombine    @8 NONAME
+    unvpk_keybuf        @9 NONAME

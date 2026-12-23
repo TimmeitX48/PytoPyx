@@ -1,0 +1,643 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>JSON Viewer</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
+  <script src="https://cdn.tailwindcss.com"></script>
+
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    :root {
+      --bg:        #0e0e11;
+      --surface:   #1a1a1f;
+      --surface2:  #222228;
+      --border:    #2a2a32;
+      --border2:   #35353f;
+      --text:      #e8e8f0;
+      --muted:     #6b6b7a;
+      --accent:    #7c3aed;
+      --accent-lo: rgba(124,58,237,0.12);
+      --green:     #4ade80;
+      --blue:      #60a5fa;
+      --yellow:    #fbbf24;
+      --red:       #f87171;
+      --key:       #c4c4d4;
+    }
+
+    html, body { height: 100%; }
+
+    body {
+      font-family: 'Inter', system-ui, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      font-size: 14px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    #app {
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+      opacity: 0;
+      transition: opacity 0.15s;
+    }
+
+    #app.ready { opacity: 1; }
+
+    header {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 0 16px;
+      height: 52px;
+      border-bottom: 1px solid var(--border);
+      background: var(--bg);
+      flex-shrink: 0;
+      z-index: 10;
+    }
+
+    .logo {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-weight: 600;
+      font-size: 14px;
+      letter-spacing: -0.01em;
+      color: var(--text);
+      margin-right: 4px;
+    }
+
+    .logo-icon {
+      width: 26px;
+      height: 26px;
+      border-radius: 7px;
+      background: var(--accent);
+      display: grid;
+      place-items: center;
+      font-size: 11px;
+      font-family: 'JetBrains Mono', monospace;
+      font-weight: 500;
+      color: #fff;
+      flex-shrink: 0;
+    }
+
+    .header-sep {
+      width: 1px;
+      height: 18px;
+      background: var(--border);
+      margin: 0 2px;
+    }
+
+    .header-spacer { flex: 1; }
+
+    .badge {
+      font-size: 11px;
+      font-weight: 500;
+      padding: 3px 8px;
+      border-radius: 5px;
+      border: 1px solid transparent;
+      white-space: nowrap;
+    }
+
+    .badge-valid {
+      background: rgba(74,222,128,0.08);
+      color: #4ade80;
+      border-color: rgba(74,222,128,0.18);
+    }
+
+    .badge-error {
+      background: rgba(248,113,113,0.08);
+      color: #f87171;
+      border-color: rgba(248,113,113,0.18);
+    }
+
+    .badge-file {
+      background: var(--surface2);
+      color: var(--muted);
+      border-color: var(--border);
+      max-width: 180px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    main {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      flex: 1;
+      min-height: 0;
+    }
+
+    .panel {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      overflow: hidden;
+    }
+
+    .panel + .panel { border-left: 1px solid var(--border); }
+
+    .panel-header {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 0 12px;
+      height: 42px;
+      border-bottom: 1px solid var(--border);
+      background: var(--bg);
+      flex-shrink: 0;
+    }
+
+    .panel-title {
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.07em;
+      color: var(--muted);
+      white-space: nowrap;
+    }
+
+    .path-bar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex: 1;
+      min-width: 0;
+      margin-left: 8px;
+    }
+
+    .path-label {
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.07em;
+      color: var(--muted);
+      white-space: nowrap;
+    }
+
+    .path-value {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 11.5px;
+      color: var(--accent);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .path-empty {
+      color: var(--border2);
+      font-size: 12px;
+    }
+
+    .btn-group {
+      display: flex;
+      align-items: center;
+      gap: 3px;
+      margin-left: auto;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      padding: 4px 9px;
+      border-radius: 5px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      font-size: 12px;
+      font-weight: 500;
+      font-family: inherit;
+      cursor: pointer;
+      transition: background 0.1s, border-color 0.1s;
+      white-space: nowrap;
+    }
+
+    .btn:hover {
+      background: var(--surface2);
+      border-color: var(--border2);
+    }
+
+    .btn:active { opacity: 0.7; }
+
+    .btn-sep {
+      width: 1px;
+      height: 14px;
+      background: var(--border);
+      margin: 0 1px;
+    }
+
+    .panel-body {
+      flex: 1;
+      overflow: auto;
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      min-height: 0;
+    }
+
+    textarea.code {
+      flex: 1;
+      width: 100%;
+      background: transparent;
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      color: var(--text);
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 12px;
+      line-height: 1.65;
+      padding: 10px 12px;
+      resize: none;
+      transition: border-color 0.15s;
+      min-height: 0;
+    }
+
+    textarea.code:focus {
+      outline: none;
+      border-color: var(--accent);
+    }
+
+    textarea.code::placeholder { color: var(--muted); }
+
+    .search-input {
+      width: 100%;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      color: var(--text);
+      font-family: inherit;
+      font-size: 12.5px;
+      padding: 7px 11px;
+      flex-shrink: 0;
+      transition: border-color 0.15s;
+    }
+
+    .search-input:focus {
+      outline: none;
+      border-color: var(--accent);
+    }
+
+    .search-input::placeholder { color: var(--muted); }
+
+    .error-box {
+      flex-shrink: 0;
+      background: rgba(248,113,113,0.05);
+      border: 1px solid rgba(248,113,113,0.18);
+      border-radius: 7px;
+      padding: 9px 11px;
+    }
+
+    .error-title {
+      font-size: 11.5px;
+      font-weight: 600;
+      color: #f87171;
+      margin-bottom: 2px;
+    }
+
+    .error-msg {
+      font-size: 11.5px;
+      color: rgba(248,113,113,0.7);
+      font-family: 'JetBrains Mono', monospace;
+      word-break: break-all;
+    }
+
+    .tree-scroll {
+      flex: 1;
+      overflow: auto;
+      min-height: 0;
+    }
+
+    .empty-state {
+      color: var(--muted);
+      font-size: 12.5px;
+      text-align: center;
+      padding: 48px 0;
+    }
+
+    .tree-node { position: relative; }
+
+    .tree-row {
+      display: flex;
+      align-items: center;
+      padding: 2px 8px 2px 0;
+      border-radius: 4px;
+      cursor: pointer;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 12px;
+      line-height: 1.6;
+      white-space: pre;
+      transition: background 0.08s;
+      border-left: 2px solid transparent;
+    }
+
+    .tree-row:hover { background: var(--surface2); }
+
+    .tree-row.selected {
+      background: var(--accent-lo);
+      border-left-color: var(--accent);
+    }
+
+    .tree-row.closing {
+      cursor: default;
+    }
+
+    .tree-row.closing:hover { background: transparent; }
+
+    .caret {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--muted);
+      font-size: 9px;
+      transition: transform 0.15s ease;
+      cursor: pointer;
+      user-select: none;
+      width: 18px;
+      flex-shrink: 0;
+    }
+
+    .caret.open { transform: rotate(90deg); }
+    .caret-ph { display: inline-block; width: 18px; flex-shrink: 0; }
+
+    .tree-children { overflow: hidden; }
+
+    .t-key    { color: var(--key); }
+    .t-punct  { color: var(--muted); }
+    .t-str    { color: var(--green); }
+    .t-num    { color: var(--blue); }
+    .t-bool   { color: var(--yellow); }
+    .t-null   { color: var(--red); }
+    .t-cont   { color: var(--muted); }
+    .t-prev   { color: var(--border2); }
+
+    .drag-over { outline: 2px dashed var(--accent); outline-offset: -2px; }
+
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: var(--border2); border-radius: 3px; }
+    ::-webkit-scrollbar-thumb:hover { background: var(--muted); }
+
+    .fade-enter-active, .fade-leave-active { transition: opacity 0.15s; }
+    .fade-enter-from, .fade-leave-to { opacity: 0; }
+  </style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <div class="logo">
+      <div class="logo-icon">{ }</div>
+      JSON Viewer
+    </div>
+    <div class="header-sep"></div>
+    <transition name="fade">
+      <span v-if="state.fileName" class="badge badge-file">{{ state.fileName }}</span>
+    </transition>
+    <transition name="fade">
+      <span v-if="validated !== null" class="badge" :class="validated ? 'badge-valid' : 'badge-error'">
+        {{ validated ? '✓ Valid' : '✗ Error' }}
+      </span>
+    </transition>
+    <div class="header-spacer"></div>
+  </header>
+
+  <main @dragover.prevent="dragging = true" @dragleave.self="dragging = false" @drop.prevent="onDrop" :class="{ 'drag-over': dragging }">
+    <section class="panel">
+      <div class="panel-header">
+        <span class="panel-title">Editor</span>
+        <div class="btn-group">
+          <button class="btn" @click="openFile">Open</button>
+          <div class="btn-sep"></div>
+          <button class="btn" @click="prettify">Prettify</button>
+          <button class="btn" @click="minify">Minify</button>
+          <div class="btn-sep"></div>
+          <button class="btn" @click="expandAll">Expand</button>
+          <button class="btn" @click="collapseAll">Collapse</button>
+        </div>
+      </div>
+      <div class="panel-body">
+        <textarea class="code" v-model="input" spellcheck="false" placeholder="Paste JSON, open a file, or drag and drop…"></textarea>
+        <input class="search-input" v-model="query" type="search" placeholder="Search keys and values…" />
+        <transition name="fade">
+          <div v-if="error" class="error-box">
+            <div class="error-title">Invalid JSON</div>
+            <div class="error-msg">{{ error.message }}</div>
+          </div>
+        </transition>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-header">
+        <span class="panel-title">Tree</span>
+        <div class="path-bar">
+          <span class="path-label">Path</span>
+          <span v-if="selectedPath" class="path-value">{{ selectedPath }}</span>
+          <span v-else class="path-empty">—</span>
+        </div>
+      </div>
+      <div class="panel-body">
+        <div class="tree-scroll">
+          <div v-if="!tree.length && !error" class="empty-state">Tree appears after valid JSON is entered</div>
+          <json-node v-for="item in tree" :key="item.id"
+            :node="item" :depth="0" :search="query"
+            :selected-id="selectedId"
+            @select="onSelect" />
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<script>
+const { createApp, ref, reactive, watch } = Vue;
+
+function scan(value, key, path, store) {
+  const id = store.nextId++;
+  const type = Array.isArray(value) ? 'array'
+    : value === null ? 'null'
+    : typeof value === 'object' ? 'object'
+    : typeof value;
+
+  const node = { id, key: key === undefined ? null : key, path, value, type, expanded: false, children: [], childCount: 0 };
+
+  if (type === 'object' || type === 'array') {
+    const keys = type === 'array' ? value.map((_, i) => i) : Object.keys(value);
+    node.childCount = keys.length;
+    node.children = keys.map(k => {
+      const childPath = type === 'array'
+        ? `${path}[${k}]`
+        : (path ? `${path}.${k}` : String(k));
+      return scan(value[k], type === 'array' ? null : k, childPath, store);
+    });
+  }
+
+  store.nodes.push(node);
+  return node;
+}
+
+function buildTree(text) {
+  const data = JSON.parse(text);
+  const store = { nodes: [], nextId: 0 };
+  const root = scan(data, (data === null || typeof data !== 'object') ? 'root' : null, '', store);
+  root.expanded = true;
+  return store.nodes;
+}
+
+const JsonNode = {
+  name: 'JsonNode',
+  props: ['node', 'depth', 'search', 'selectedId'],
+  emits: ['select'],
+  template: `
+    <div class="tree-node">
+      <div class="tree-row"
+           :class="{ selected: selectedId === node.id }"
+           :style="{ paddingLeft: (depth * 16 + 4) + 'px' }"
+           @click="onRowClick">
+        <span v-if="isContainer" class="caret" :class="{ open: node.expanded }" @click.stop="toggle">▶</span>
+        <span v-else class="caret-ph"></span>
+        <span v-if="node.key !== null"><span class="t-key">{{ displayKey }}</span><span class="t-punct">:&nbsp;</span></span>
+        <template v-if="isContainer">
+          <span class="t-cont" @click.stop="toggle">{{ node.type === 'array' ? '[' : '{' }}</span>
+          <span v-if="!node.expanded" class="t-prev">&nbsp;{{ previewText }}&nbsp;</span>
+          <span v-if="!node.expanded" class="t-cont">{{ node.type === 'array' ? ']' : '}' }}</span>
+        </template>
+        <span v-else :class="typeClass">{{ formattedValue }}</span>
+      </div>
+
+      <div class="tree-children" v-show="effectiveExpanded">
+        <json-node v-for="child in visibleChildren"
+          :key="child.id" :node="child" :depth="depth + 1"
+          :search="search" :selected-id="selectedId"
+          @select="$emit('select', $event)" />
+        <div class="tree-row closing" :style="{ paddingLeft: (depth * 16 + 22) + 'px' }">
+          <span class="t-cont">{{ node.type === 'array' ? ']' : '}' }}</span>
+        </div>
+      </div>
+    </div>
+  `,
+  computed: {
+    isContainer() { return this.node.type === 'object' || this.node.type === 'array'; },
+    typeClass() {
+      return { string: 't-str', number: 't-num', boolean: 't-bool', null: 't-null' }[this.node.type] || '';
+    },
+    displayKey() {
+      const k = this.node.key;
+      if (k === null) return '';
+      return /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(String(k)) ? k : JSON.stringify(k);
+    },
+    formattedValue() {
+      if (this.node.type === 'string') return JSON.stringify(this.node.value);
+      if (this.node.type === 'null') return 'null';
+      return String(this.node.value);
+    },
+    previewText() {
+      const n = this.node.childCount;
+      return this.node.type === 'array' ? `${n} item${n === 1 ? '' : 's'}` : `${n} key${n === 1 ? '' : 's'}`;
+    },
+    pattern() {
+      const q = (this.search || '').trim().toLowerCase();
+      return q || null;
+    },
+    visibleChildren() {
+      if (!this.pattern) return this.node.children;
+      return this.node.children.filter(c => this.nodeOrDescMatches(c));
+    },
+    effectiveExpanded() {
+      if (this.pattern) return this.visibleChildren.length > 0;
+      return this.node.expanded;
+    },
+  },
+  methods: {
+    nodeOrDescMatches(n) {
+      const q = this.pattern;
+      if (!q) return true;
+      const keyHit = String(n.key ?? '').toLowerCase().includes(q);
+      const valHit = n.type !== 'object' && n.type !== 'array' && String(n.value ?? '').toLowerCase().includes(q);
+      if (keyHit || valHit) return true;
+      return n.children.some(c => this.nodeOrDescMatches(c));
+    },
+    toggle() { this.node.expanded = !this.node.expanded; },
+    onRowClick() { this.$emit('select', { id: this.node.id, path: this.node.path }); },
+  },
+};
+
+const app = createApp({
+  components: { JsonNode },
+  setup() {
+    const input = ref('');
+    const query = ref('');
+    const error = ref(null);
+    const validated = ref(null);
+    const tree = ref([]);
+    const selectedPath = ref('');
+    const selectedId = ref(null);
+    const dragging = ref(false);
+    const state = reactive({ fileName: '' });
+
+    const hasApi = () => !!(window.pywebview && window.pywebview.api);
+
+    function refresh() {
+      const text = input.value.trim();
+      if (!text) { tree.value = []; error.value = null; validated.value = null; return; }
+      try {
+        tree.value = buildTree(text);
+        error.value = null;
+        validated.value = true;
+        selectedPath.value = '';
+        selectedId.value = null;
+      } catch (e) {
+        error.value = { message: e.message };
+        validated.value = false;
+        tree.value = [];
+      }
+    }
+
+    async function openFile() {
+      if (!hasApi()) return;
+      const res = await window.pywebview.api.open_file();
+      if (res && res.ok) { input.value = res.content; state.fileName = res.name; refresh(); }
+    }
+
+    function prettify() {
+      try { input.value = JSON.stringify(JSON.parse(input.value), null, 2); refresh(); } catch {}
+    }
+
+    function minify() {
+      try { input.value = JSON.stringify(JSON.parse(input.value)); refresh(); } catch {}
+    }
+
+    function expandAll() { tree.value.forEach(n => { n.expanded = true; }); }
+    function collapseAll() { tree.value.forEach(n => { if (n.type === 'object' || n.type === 'array') n.expanded = false; }); }
+
+    function onSelect({ id, path }) {
+      selectedId.value = id;
+      selectedPath.value = path || 'root';
+    }
+
+    function onDrop(e) {
+      dragging.value = false;
+      const file = e.dataTransfer.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => { input.value = String(reader.result); state.fileName = file.name; refresh(); };
+      reader.readAsText(file);
+    }
+
+    let timer = null;
+    watch(input, () => { clearTimeout(timer); timer = setTimeout(refresh, 200); });
+
+    return { input, query, error, validated, tree, selectedPath, selectedId, dragging, state, openFile, prettify, minify, expandAll, collapseAll, onSelect, onDrop };
+  },
+});
+
+app.mount('#app');
+document.getElementById('app').classList.add('ready');
+</script>
+</body>
+</html>

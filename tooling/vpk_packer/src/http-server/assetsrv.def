@@ -1,0 +1,8 @@
+LIBRARY assetsrv
+
+EXPORTS
+    assetsrv_start       @1 NONAME
+    assetsrv_stop        @2 NONAME
+    assetsrv_active      @3 NONAME
+    assetsrv_error_code  @4 NONAME
+    assetsrv_version     @5 NONAME

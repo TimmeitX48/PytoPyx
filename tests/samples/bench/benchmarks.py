@@ -1,0 +1,46 @@
+"""Micro-benchmarks for the translation pipeline.
+
+Each function is written in the idiomatic style PyToPyX can speed up: index
+loops over typed numpy arrays, accumulators, and element-wise math.  Run with
+``tooling/bench.ps1`` which translates, builds a native module and reports the
+speedup ratio versus plain CPython.  Numbers are informational (no assertions).
+"""
+
+import numpy as np
+
+WINDOW = 3
+SIZE = 200_000
+
+
+def dot_product(u, v):
+    acc = 0.0
+    for i in range(len(u)):
+        acc = acc + u[i] * v[i]
+    return acc
+
+
+def smoothing(x):
+    n = len(x)
+    out = np.zeros(n)
+    for i in range(n):
+        total = 0.0
+        for j in range(WINDOW):
+            total += x[(i + j) % n]
+        out[i] = total / WINDOW
+    return out
+
+
+def frobenius_norm(m):
+    total = 0.0
+    for i in range(m.shape[0]):
+        for j in range(m.shape[1]):
+            total += m[i, j] * m[i, j]
+    return total ** 0.5
+
+
+def build_inputs():
+    rng = np.random.default_rng(7)
+    u = rng.random(SIZE)
+    v = rng.random(SIZE)
+    m = rng.random((400, 400))
+    return u, v, m

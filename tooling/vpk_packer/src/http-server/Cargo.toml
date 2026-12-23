@@ -1,0 +1,29 @@
+[package]
+name = "assetsrv"
+version = "0.1.0"
+edition = "2021"
+description = "Embedded read-only HTTP server for GPAK packs (C ABI, loopback only)"
+
+[lib]
+name = "assetsrv"
+crate-type = ["cdylib", "lib"]
+path = "src/lib.rs"
+
+[features]
+default = ["hide-exports"]
+hide-exports = []
+
+[dependencies]
+unvpk = { package = "vpk_packer", path = "../..", default-features = false }
+teeny-http = "0.12"
+
+[dev-dependencies]
+ureq = { version = "2", default-features = false }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+debug = false
+panic = "unwind"

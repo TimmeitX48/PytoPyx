@@ -1,0 +1,22 @@
+[package]
+name = "vpkpack"
+version = "0.2.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "vpk"
+crate-type = ["cdylib", "lib"]
+path = "src/lib.rs"
+
+[dependencies]
+unvpk = { package = "vpk_packer", path = "../..", default-features = false }
+walkdir = "2"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+debug = false
+panic = "unwind"

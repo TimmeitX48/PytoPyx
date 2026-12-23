@@ -1,0 +1,1237 @@
+"""AST pass 1: *proven* static types for the Cython backend.
+
+The rule of this module is simple: a name gets a C type only when every value
+it can ever hold is known to survive the round trip through that C type.
+Anything else stays an ordinary Python object, so the compiled module returns
+exactly what CPython returns.
+
+What can be proven
+------------------
+``double``
+    a local whose every binding is a ``float`` expression.
+``Py_ssize_t``
+    the counter of ``for i in range(...)`` that is only read inside the loop.
+    (Arithmetic on it that could leave 64 bits is done on Python ints by the
+    generator, see :class:`pytopyx.boxing.Boxer`.)
+``str`` / ``list`` / ``dict`` / ``set``
+    a local that is only ever bound to displays/literals of that exact type.
+
+With ``trust_annotations=True`` (single-module builds) the programmer's
+``float`` annotations are taken as a contract as well.  That unlocks ``double``
+arguments, ``cpdef`` functions, ``cdef class`` attributes and typed numpy
+``float64`` buffers.  Whole applications (``embed``) are translated with
+``trust_annotations=False``, because ordinary programs annotate loosely
+(``amount: float`` that is really given an ``int``).
+
+Integers are never typed as C integers outside loop counters: Python ints do
+not overflow, C ints do.
+"""
+
+from __future__ import annotations
+
+import ast
+from typing import Dict, Iterator, List, Optional, Set, Tuple
+
+from .models import ClassInfo, FunctionInfo, TypeInfo
+
+# C names Cython parses as *types* in parameter position.  A bare untyped
+# parameter whose identifier matches one of these (``def f(char)``) is read as
+# ``char`` the type followed by a missing declarator, so Cython reports
+# "Empty declarator".  Prefixing ``object`` inside the signature keeps the
+# identifier a plain Python parameter name while preserving the callable's
+# keyword-argument name (``f(char=...)``).
+_CYTHON_TYPE_KEYWORDS: frozenset = frozenset(
+    "auto array bint char complex const double enum extern float gil int long "
+    "nogil object register short signed sizeof size_t static struct suffix "
+    "thread unsigned void volatile Py_ssize_t Py_ssize Py_UCS4 wchar_t "
+    "ptrdiff_t intptr_t uintptr_t".split()
+)
+
+FuncNode = (ast.FunctionDef, ast.AsyncFunctionDef)
+_Comprehension = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+
+INT64 = 2**63 - 1
+#: a loop that counts one by one cannot get further than this in practice
+#: (2**48 iterations take days even at one per nanosecond).
+MAX_ITERATIONS = 2**48
+#: upper bound of ``len()``: a Py_ssize_t, kept one bit below the limit.
+MAX_LEN = 2**62
+
+UNKNOWN = "?"
+_CTYPE = {
+    "float": "double",
+    "index": "Py_ssize_t",
+    "str": "str",
+    "list": "list",
+    "dict": "dict",
+    "set": "set",
+    "mv1": "double[:]",
+    "mv2": "double[:, :]",
+}
+_REASON = {
+    "float": "every assigned value is a float",
+    "index": "counter of a range() loop",
+    "str": "every assigned value is a str",
+    "list": "every assigned value is a list",
+    "dict": "every assigned value is a dict",
+    "set": "every assigned value is a set",
+    "mv1": "1-D float64 array, only indexed",
+    "mv2": "2-D float64 array, only indexed",
+}
+_NUM = ("float", "int", "index", "bool")
+
+# math functions that always return a Python float.
+_MATH_FLOAT = frozenset(
+    "sqrt sin cos tan asin acos atan atan2 sinh cosh tanh asinh acosh atanh "
+    "exp exp2 expm1 log log2 log10 log1p pow fabs hypot radians degrees "
+    "copysign fmod dist fsum erf erfc gamma lgamma cbrt".split()
+)
+_MATH_CONST = frozenset({"pi", "e", "tau", "inf", "nan"})
+
+_STR_METHODS = {
+    **{m: "str" for m in (
+        "upper lower strip lstrip rstrip capitalize title swapcase casefold "
+        "center ljust rjust zfill replace format join removeprefix "
+        "removesuffix expandtabs translate").split()},
+    **{m: "bool" for m in (
+        "startswith endswith isalnum isalpha isascii isdecimal isdigit "
+        "isidentifier islower isnumeric isprintable isspace istitle isupper"
+    ).split()},
+    **{m: "list" for m in "split rsplit splitlines".split()},
+    **{m: "int" for m in "find rfind index rindex count".split()},
+}
+
+#: functions that look at (or rewrite) the local namespace by name.
+_NAMESPACE_CALLS = frozenset({"locals", "vars", "eval", "exec", "dir"})
+#: dunder methods that behave identically on a ``cdef class``.
+_CDEF_DUNDERS = frozenset(
+    "__init__ __repr__ __str__ __len__ __call__ __bool__ __iter__ "
+    "__contains__ __getitem__".split()
+)
+
+
+def is_range_call(node: ast.AST) -> bool:
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "range"
+        and 1 <= len(node.args) <= 3
+        and not node.keywords
+        and not any(isinstance(a, ast.Starred) for a in node.args)
+    )
+
+
+def const_int(node: Optional[ast.AST]) -> Optional[int]:
+    """Value of an int literal (with an optional sign), else None."""
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
+        inner = const_int(node.operand)
+        if inner is None:
+            return None
+        return -inner if isinstance(node.op, ast.USub) else inner
+    if isinstance(node, ast.Constant) and type(node.value) is int:
+        return node.value
+    return None
+
+
+def _args_of(func: ast.AST) -> List[ast.arg]:
+    a = func.args
+    out = [*a.posonlyargs, *a.args, *a.kwonlyargs]
+    if a.vararg:
+        out.append(a.vararg)
+    if a.kwarg:
+        out.append(a.kwarg)
+    return out
+
+
+def _all_names(node: ast.AST) -> Set[str]:
+    """Every identifier mentioned anywhere below *node* (over-approximation)."""
+    out: Set[str] = set()
+    for n in ast.walk(node):
+        if isinstance(n, ast.Name):
+            out.add(n.id)
+        elif isinstance(n, (ast.Global, ast.Nonlocal)):
+            out.update(n.names)
+        elif isinstance(n, ast.arg):
+            out.add(n.arg)
+    return out
+
+
+def own_nodes(
+    stmts: List[ast.stmt], captured: Set[str]
+) -> Iterator[Tuple[ast.AST, Optional[ast.AST]]]:
+    """Yield ``(node, parent)`` for the nodes that run in this very scope.
+
+    Bodies of nested functions, lambdas, classes and comprehensions are not
+    entered; the names they mention are collected into *captured* instead.
+    """
+    stack: List[Tuple[ast.AST, Optional[ast.AST]]] = [
+        (s, None) for s in reversed(stmts)
+    ]
+    while stack:
+        node, parent = stack.pop()
+        yield node, parent
+        if isinstance(node, _Comprehension):
+            captured.update(_all_names(node))
+            continue
+        if isinstance(node, (*FuncNode, ast.Lambda)):
+            inner = node.body if isinstance(node.body, list) else [node.body]
+            for part in (*inner, *_args_of(node), *getattr(node, "type_params", ())):
+                captured.update(_all_names(part))
+            children = [*node.args.defaults, *(d for d in node.args.kw_defaults if d)]
+            children += getattr(node, "decorator_list", [])
+        elif isinstance(node, ast.ClassDef):
+            for part in (*node.body, *getattr(node, "type_params", ())):
+                captured.update(_all_names(part))
+            children = [
+                *node.bases, *(k.value for k in node.keywords), *node.decorator_list
+            ]
+        else:
+            children = list(ast.iter_child_nodes(node))
+        stack.extend((c, node) for c in reversed(children))
+
+
+# ----------------------------------------------------------------------
+# Definite assignment
+# ----------------------------------------------------------------------
+
+class _Flow:
+    """Finds names that may be read before they are bound.
+
+    A C variable always holds *something*, so such a read would silently
+    produce ``0.0`` where Python raises ``UnboundLocalError``.
+    ``run`` returns the set of names bound on every path that reaches the end
+    of the statement list, or ``None`` when the end is unreachable.
+    """
+
+    def __init__(self, names: Set[str]) -> None:
+        self.names = names
+        self.bad: Set[str] = set()
+
+    def _expr(self, node: Optional[ast.AST], have: Set[str]) -> None:
+        if node is None:
+            return
+        for n, _ in own_nodes([node], set()):  # type: ignore[list-item]
+            if (
+                isinstance(n, ast.Name)
+                and isinstance(n.ctx, ast.Load)
+                and n.id in self.names
+                and n.id not in have
+            ):
+                self.bad.add(n.id)
+
+    def _stores(self, node: ast.AST) -> Set[str]:
+        return {
+            n.id
+            for n, _ in own_nodes([node], set())  # type: ignore[list-item]
+            if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)
+        }
+
+    @staticmethod
+    def _join(a: Optional[Set[str]], b: Optional[Set[str]]) -> Optional[Set[str]]:
+        if a is None:
+            return b
+        if b is None:
+            return a
+        return a & b
+
+    @staticmethod
+    def _breaks(body: List[ast.stmt]) -> bool:
+        todo: List[ast.AST] = list(body)
+        while todo:
+            n = todo.pop()
+            if isinstance(n, ast.Break):
+                return True
+            if isinstance(n, (*FuncNode, ast.ClassDef)):
+                continue
+            if isinstance(n, (ast.For, ast.AsyncFor, ast.While)):
+                todo.extend(n.orelse)
+                continue
+            todo.extend(c for c in ast.iter_child_nodes(n))
+        return False
+
+    def run(self, stmts: List[ast.stmt], have: Set[str]) -> Optional[Set[str]]:
+        cur: Optional[Set[str]] = set(have)
+        for stmt in stmts:
+            if cur is None:
+                cur = set(self.names)  # unreachable code: anything goes
+                self._stmt(stmt, cur)
+                cur = None
+                continue
+            cur = self._stmt(stmt, cur)
+        return cur
+
+    def _stmt(self, s: ast.stmt, have: Set[str]) -> Optional[Set[str]]:
+        if isinstance(s, (ast.Return, ast.Raise)):
+            for child in ast.iter_child_nodes(s):
+                self._expr(child, have)
+            return None
+        if isinstance(s, (ast.Break, ast.Continue)):
+            return None
+        if isinstance(s, ast.AugAssign):
+            if isinstance(s.target, ast.Name) and s.target.id in self.names - have:
+                self.bad.add(s.target.id)
+            self._expr(s.target, have)
+            self._expr(s.value, have)
+            return have
+        if isinstance(s, ast.AnnAssign):
+            self._expr(s.value, have)
+            self._expr(s.target, have)
+            if s.value is None:
+                return have
+            return have | self._stores(s.target)
+        if isinstance(s, ast.If):
+            self._expr(s.test, have)
+            return self._join(self.run(s.body, have), self.run(s.orelse, have))
+        if isinstance(s, ast.While):
+            self._expr(s.test, have)
+            self.run(s.body, have)
+            forever = isinstance(s.test, ast.Constant) and bool(s.test.value)
+            if forever and not self._breaks(s.body):
+                return None
+            self.run(s.orelse, have)
+            return have
+        if isinstance(s, (ast.For, ast.AsyncFor)):
+            self._expr(s.iter, have)
+            self._expr(s.target, have)
+            self.run(s.body, have | self._stores(s.target))
+            self.run(s.orelse, have)
+            return have
+        if isinstance(s, (ast.With, ast.AsyncWith)):
+            inner = set(have)
+            for item in s.items:
+                self._expr(item.context_expr, inner)
+                if item.optional_vars is not None:
+                    self._expr(item.optional_vars, inner)
+                    inner |= self._stores(item.optional_vars)
+            self.run(s.body, inner)
+            return have  # the context manager may swallow an exception
+        if isinstance(s, (ast.Try, getattr(ast, "TryStar", ast.Try))):
+            out = self.run(s.body, have)
+            if out is not None:
+                out = self.run(s.orelse, out)
+            for h in s.handlers:
+                self._expr(h.type, have)
+                out = self._join(out, self.run(h.body, have))
+            if s.finalbody:
+                fin = self.run(s.finalbody, have)
+                if fin is None:
+                    return None
+                if out is not None:
+                    out = out | fin
+            return out
+        if isinstance(s, ast.Match):
+            self._expr(s.subject, have)
+            for case in s.cases:
+                self._expr(case.pattern, have)
+                self._expr(case.guard, have)
+                self.run(case.body, have)
+            return have
+        self._expr(s, have)
+        return have | self._stores(s)
+
+
+# ----------------------------------------------------------------------
+# Per-function facts
+# ----------------------------------------------------------------------
+
+class FunctionFacts:
+    """Proven types of one function scope (attached to the AST node)."""
+
+    def __init__(self, node: ast.AST, qual: str) -> None:
+        self.node = node
+        self.qual = qual
+        #: local name -> kind (see ``_CTYPE``), only names that get a C type.
+        self.kinds: Dict[str, str] = {}
+        #: typed parameters, a subset of ``kinds``.
+        self.typed_args: Dict[str, str] = {}
+        #: what is reported about each name of ``kinds``.
+        self.infos: Dict[str, TypeInfo] = {}
+        self.intervals: Dict[str, Tuple[int, int]] = {}
+        #: names that do not mean the module-level/builtin one here.
+        self.shadow: Set[str] = set()
+        self.as_cpdef = False
+        self.returns_float = False
+        self.is_nested = False
+        #: name of the instance argument when the class has typed attributes.
+        self.self_name: Optional[str] = None
+        self.self_attrs: Set[str] = set()
+
+
+class ProvenTypes:
+    """Proven types of a whole module."""
+
+    def __init__(
+        self,
+        *,
+        trust_annotations: bool = True,
+        cross_module: bool = True,
+        cdef_classes: bool = True,
+    ) -> None:
+        self.trust = trust_annotations
+        self.cdef_classes = cdef_classes
+        self.cross_module = cross_module and trust_annotations
+        self.resolver = None
+        self.scopes: Dict[str, Dict[str, TypeInfo]] = {"<module>": {}}
+        self.functions: Dict[str, Dict[str, FunctionInfo]] = {"<module>": {}}
+        self.classes: Dict[str, ClassInfo] = {}
+        self.module_names: Dict[str, int] = {}
+        self.star_import = False
+        self.math_names: Set[str] = set()
+        self.math_direct: Dict[str, str] = {}
+        #: callable (possibly dotted) name -> True when it returns ``double``
+        #: through a C-level call.
+        self.c_functions: Dict[str, bool] = {}
+        #: import statements that become ``cimport``: id(node) -> module names.
+        self.cimports: Dict[int, List[str]] = {}
+        self._facts: List[FunctionFacts] = []
+
+    # -- public API -----------------------------------------------------
+    def bind_resolver(self, resolver) -> "ProvenTypes":
+        self.resolver = resolver
+        return self
+
+    def type_of(self, scope: str, name: str) -> Optional[TypeInfo]:
+        return self.scopes.get(scope, {}).get(name)
+
+    def function_of(self, scope: str, name: str) -> Optional[FunctionInfo]:
+        return self.functions.get(scope, {}).get(name)
+
+    def signatures(self) -> Dict[str, Tuple[Optional[str], Dict[str, str]]]:
+        """C signatures other modules may ``cimport``: only what is really
+        emitted as ``cpdef double f(double, ...)`` without defaults."""
+        out = {}
+        for f in self._facts:
+            if f.as_cpdef and f.returns_float and not f.node.args.defaults:
+                out[f.node.name] = ("double", {a: "double" for a in f.typed_args})
+        return out
+
+    def infer(self, tree: ast.Module) -> "ProvenTypes":
+        self._scan_module(tree)
+        self._classes_pass(tree)
+        # A cpdef function returning double makes calls to it provably float,
+        # which can type further locals; repeat until nothing changes.
+        while True:
+            before = dict(self.c_functions)
+            self._facts = []
+            self._walk(tree.body, "", None, set(), nested=False, top=True)
+            for f in self._facts:
+                if f.as_cpdef:
+                    self.c_functions[f.node.name] = f.returns_float
+            if self.c_functions == before:
+                break
+        self._publish()
+        return self
+
+    # -- module level ---------------------------------------------------
+    def _scan_module(self, tree: ast.Module) -> None:
+        count = self.module_names
+
+        def bind(name: str) -> None:
+            count[name] = count.get(name, 0) + 1
+
+        for node, _ in own_nodes(tree.body, set()):
+            if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
+                bind(node.id)
+            elif isinstance(node, (*FuncNode, ast.ClassDef)):
+                bind(node.name)
+            elif isinstance(node, (ast.Import, ast.ImportFrom)):
+                for a in node.names:
+                    if a.name == "*":
+                        self.star_import = True
+                    else:
+                        bind(a.asname or a.name.split(".")[0])
+            elif isinstance(node, ast.ExceptHandler) and node.name:
+                bind(node.name)
+            elif isinstance(node, (ast.MatchAs, ast.MatchStar)) and node.name:
+                bind(node.name)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Global):
+                for n in node.names:
+                    bind(n)
+        for stmt in tree.body:
+            if isinstance(stmt, ast.Import):
+                for a in stmt.names:
+                    if a.name == "math" and count.get(a.asname or "math") == 1:
+                        self.math_names.add(a.asname or "math")
+            elif isinstance(stmt, ast.ImportFrom) and stmt.module == "math":
+                for a in stmt.names:
+                    if stmt.level == 0 and count.get(a.asname or a.name) == 1:
+                        self.math_direct[a.asname or a.name] = a.name
+        if self.cross_module and self.resolver is not None:
+            self._plan_cimports(tree)
+
+    def _plan_cimports(self, tree: ast.Module) -> None:
+        """Decide which imports of local modules can be static ``cimport``s.
+
+        ``cimport m`` hides every plain Python attribute of ``m``, so it is
+        only used when the module touches nothing but m's C functions.
+        """
+        for stmt in tree.body:
+            if isinstance(stmt, ast.Import) and len(stmt.names) == 1:
+                name = stmt.names[0].name
+                if stmt.names[0].asname or not self.resolver.is_cimportable(name):
+                    continue
+                sigs = self.resolver.local_signatures(name)
+                top = name.split(".")[0]
+                used = {f"{name}.{fn}" for fn, s in sigs.items() if s[0]}
+                if self.module_names.get(top) == 1 and self._only_uses(tree, top, used):
+                    self.cimports[id(stmt)] = [name]
+                    self.c_functions.update({u: True for u in used})
+            elif isinstance(stmt, ast.ImportFrom) and not stmt.level and stmt.module:
+                sigs = {
+                    a.asname or a.name: self.resolver.local_function_signature(
+                        a.asname or a.name, a.name
+                    )
+                    for a in stmt.names
+                }
+                if all(
+                    s[0] and s[1] and self.module_names.get(n) == 1
+                    for n, s in sigs.items()
+                ):
+                    self.cimports[id(stmt)] = [stmt.module]
+                    self.c_functions.update({n: True for n in sigs})
+
+    @staticmethod
+    def _only_uses(tree: ast.AST, top: str, allowed: Set[str]) -> bool:
+        """Is every mention of *top* a direct call of an *allowed* function?"""
+        calls = 0
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Call) and ast.unparse(n.func) in allowed:
+                calls += 1
+        total = sum(isinstance(n, ast.Name) and n.id == top for n in ast.walk(tree))
+        return total == calls
+
+    # -- classes ----------------------------------------------------------
+    def _classes_pass(self, tree: ast.Module) -> None:
+        subclassed: Set[str] = set()
+        patched: Set[str] = set()
+        for n in ast.walk(tree):
+            if isinstance(n, ast.ClassDef):
+                subclassed.update(
+                    b.id for b in n.bases if isinstance(b, ast.Name)
+                )
+            elif isinstance(n, ast.Attribute) and not isinstance(n.ctx, ast.Load):
+                if isinstance(n.value, ast.Name):
+                    patched.add(n.value.id)
+        for n in ast.walk(tree):
+            if not isinstance(n, ast.ClassDef):
+                continue
+            attrs, reason = self._class_attrs(n)
+            if not reason and n not in tree.body:
+                reason = "defined inside another scope"
+            if not reason and self.module_names.get(n.name) != 1:
+                reason = "its name is bound more than once"
+            if not reason and (n.name in patched or n.name in subclassed):
+                reason = "modified or subclassed in the module"
+            info = ClassInfo(
+                name=n.name,
+                attrs=attrs if not reason else {},
+                attr_reasons={a: "explicit annotation 'float'" for a in attrs},
+                eligible=not reason,
+                reason=f"not a cdef class: {reason}" if reason
+                else "annotated float attributes",
+            )
+            n._ptp_class = info  # type: ignore[attr-defined]
+            self.classes[n.name] = info
+
+    def _class_attrs(self, cls: ast.ClassDef) -> Tuple[Dict[str, str], str]:
+        """Attributes declared ``self.x: float = ...`` in ``__init__``."""
+        if not self.trust or not self.cdef_classes:
+            return {}, "cdef classes are disabled in this mode"
+        if cls.bases or cls.keywords:
+            return {}, "has base classes"
+        if cls.decorator_list:
+            return {}, "has decorators"
+        if getattr(cls, "type_params", None):
+            return {}, "is generic"
+        attrs: Dict[str, str] = {}
+        methods = []
+        for i, stmt in enumerate(cls.body):
+            if isinstance(stmt, FuncNode):
+                if stmt.decorator_list:
+                    return {}, "has decorated methods"
+                if (
+                    stmt.name.startswith("__")
+                    and stmt.name.endswith("__")
+                    and stmt.name not in _CDEF_DUNDERS
+                ):
+                    return {}, f"defines {stmt.name}"
+                methods.append(stmt)
+            elif not (
+                isinstance(stmt, ast.Pass)
+                or (i == 0 and isinstance(stmt, ast.Expr)
+                    and isinstance(stmt.value, ast.Constant))
+            ):
+                return {}, "non-method class-body statement"
+        for m in methods:
+            if m.name != "__init__" or not m.args.args:
+                continue
+            me = m.args.args[0].arg
+            for stmt in m.body:
+                if (
+                    isinstance(stmt, ast.AnnAssign)
+                    and stmt.value is not None
+                    and isinstance(stmt.target, ast.Attribute)
+                    and isinstance(stmt.target.value, ast.Name)
+                    and stmt.target.value.id == me
+                    and self._is_float_annotation(stmt.annotation)
+                ):
+                    attrs[stmt.target.attr] = "double"
+        if not attrs:
+            return {}, "no attribute annotated as float in __init__"
+        for m in methods:
+            for n in ast.walk(m):
+                target = value = None
+                if isinstance(n, ast.Assign):
+                    for t in n.targets:
+                        if isinstance(t, ast.Attribute) and t.attr in attrs:
+                            target, value = t, n.value
+                elif isinstance(n, ast.AnnAssign):
+                    target, value = n.target, n.value
+                elif isinstance(n, ast.Delete):
+                    for t in n.targets:
+                        if isinstance(t, ast.Attribute):
+                            attrs.pop(t.attr, None)
+                if (
+                    isinstance(target, ast.Attribute)
+                    and isinstance(value, ast.Constant)
+                    and type(value.value) not in (int, float)
+                ):
+                    attrs.pop(target.attr, None)
+        if not attrs:
+            return {}, "its float attributes also hold other values"
+        return attrs, ""
+
+    @staticmethod
+    def _is_float_annotation(ann: Optional[ast.AST]) -> bool:
+        return (isinstance(ann, ast.Name) and ann.id == "float") or (
+            isinstance(ann, ast.Constant) and ann.value == "float"
+        )
+
+    # -- functions --------------------------------------------------------
+    def _walk(self, stmts, prefix, cls, outer, *, nested: bool, top: bool) -> None:
+        """Analyse every function below *stmts*.
+
+        *outer* holds the locals of the enclosing functions.
+        """
+        for stmt in stmts:
+            if isinstance(stmt, FuncNode):
+                facts = self._function(
+                    stmt, prefix + stmt.name, cls, outer, nested, top
+                )
+                stmt._ptp_facts = facts  # type: ignore[attr-defined]
+                self._facts.append(facts)
+                self._walk(
+                    stmt.body, facts.qual + ".", None, facts.shadow,
+                    nested=True, top=False,
+                )
+            elif isinstance(stmt, ast.ClassDef):
+                self._walk(
+                    stmt.body, f"{prefix}{stmt.name}.", stmt, outer,
+                    nested=True, top=False,
+                )
+            else:
+                for child in ast.iter_child_nodes(stmt):
+                    if isinstance(child, (ast.stmt, ast.ExceptHandler, ast.match_case)):
+                        self._walk(
+                            [child], prefix, cls, outer, nested=nested, top=False
+                        )
+
+    def _function(self, node, qual, cls, outer, nested, top) -> FunctionFacts:
+        facts = FunctionFacts(node, qual)
+        facts.shadow = set(outer)
+        facts.is_nested = nested
+        prover = _FunctionProver(self, facts)
+        if cls is not None and node.args.args:
+            info = cls._ptp_class
+            if info.eligible:
+                facts.self_name = node.args.args[0].arg
+                facts.self_attrs = set(info.attrs)
+        prover.prove()
+        facts.as_cpdef = self._can_cpdef(node, facts, prover, top)
+        return facts
+
+    def _can_cpdef(self, node, facts, prover, top: bool) -> bool:
+        a = node.args
+        return bool(
+            top
+            and isinstance(node, ast.FunctionDef)
+            and not node.decorator_list
+            and not getattr(node, "type_params", None)
+            and a.args
+            and not (a.posonlyargs or a.kwonlyargs or a.vararg or a.kwarg)
+            and len(facts.typed_args) == len(a.args)
+            and self.module_names.get(node.name) == 1
+            and not prover.is_generator
+            and not prover.has_closure
+        )
+
+    def _publish(self) -> None:
+        """Expose the result through the name-based lookup API."""
+        for f in self._facts:
+            parent, _, name = f.qual.rpartition(".")
+            info = FunctionInfo(
+                arg_types=dict(f.typed_args),
+                return_type="double" if f.returns_float else None,
+                is_nested=f.is_nested,
+            )
+            self.functions.setdefault(parent or "<module>", {})[name] = info
+            f.infos = {
+                n: TypeInfo(
+                    _CTYPE[k],
+                    "explicit annotation 'float'" if n in f.typed_args else _REASON[k],
+                    kind="arg" if n in f.typed_args else "var",
+                )
+                for n, k in f.kinds.items()
+            }
+            self.scopes[f.qual] = f.infos
+
+    def is_builtin(self, name: str) -> bool:
+        """Does a module-level lookup of *name* certainly find the builtin?"""
+        return not (self.star_import or name in self.module_names)
+
+
+class _FunctionProver:
+    """Computes the :class:`FunctionFacts` of a single function."""
+
+    def __init__(self, owner: ProvenTypes, facts: FunctionFacts) -> None:
+        self.owner = owner
+        self.facts = facts
+        self.node = facts.node
+        self.captured: Set[str] = set()
+        self.nodes = list(own_nodes(self.node.body, self.captured))
+        self.parent = {id(n): p for n, p in self.nodes}
+        self.has_closure = any(
+            isinstance(n, (*FuncNode, ast.Lambda, ast.GeneratorExp, ast.ClassDef))
+            for n, _ in self.nodes
+        )
+        self.is_generator = any(
+            isinstance(n, (ast.Yield, ast.YieldFrom)) for n, _ in self.nodes
+        )
+        #: name -> list of value expressions; None marks an opaque binding.
+        self.bindings: Dict[str, List[Optional[ast.AST]]] = {}
+        self.range_args: Set[str] = set()
+        self.env: Dict[str, Optional[str]] = {}
+
+    # -- collection -------------------------------------------------------
+    def _bind(self, name: str, value: Optional[ast.AST]) -> None:
+        self.bindings.setdefault(name, []).append(value)
+
+    def _collect(self) -> None:
+        simple: Set[int] = set()
+        for n, _ in self.nodes:
+            if isinstance(n, ast.Assign):
+                for t in n.targets:
+                    if isinstance(t, ast.Name):
+                        simple.add(id(t))
+                        self._bind(t.id, n.value)
+            elif isinstance(n, ast.AnnAssign) and isinstance(n.target, ast.Name):
+                simple.add(id(n.target))
+                if n.value is not None:
+                    self._bind(n.target.id, n.value)
+                else:
+                    self.bindings.setdefault(n.target.id, [])
+            elif isinstance(n, ast.AugAssign) and isinstance(n.target, ast.Name):
+                simple.add(id(n.target))
+                load = ast.Name(id=n.target.id, ctx=ast.Load())
+                self._bind(n.target.id, ast.BinOp(load, n.op, n.value))
+            elif isinstance(n, ast.NamedExpr):
+                simple.add(id(n.target))
+                self._bind(n.target.id, n.value)
+            elif isinstance(n, ast.For) and isinstance(n.target, ast.Name):
+                if is_range_call(n.iter):
+                    simple.add(id(n.target))
+                    self._bind(n.target.id, n)
+            elif isinstance(n, (*FuncNode, ast.ClassDef)):
+                self._bind(n.name, None)
+            elif isinstance(n, (ast.Import, ast.ImportFrom)):
+                for a in n.names:
+                    self._bind(a.asname or a.name.split(".")[0], None)
+            elif isinstance(n, ast.ExceptHandler) and n.name:
+                self._bind(n.name, None)
+            elif isinstance(n, (ast.MatchAs, ast.MatchStar)) and n.name:
+                self._bind(n.name, None)
+            elif isinstance(n, ast.MatchMapping) and n.rest:
+                self._bind(n.rest, None)
+            elif isinstance(n, (ast.Global, ast.Nonlocal)):
+                for name in n.names:
+                    self._bind(name, None)
+            if is_range_call(n):
+                self.range_args.update(
+                    a.id for a in n.args if isinstance(a, ast.Name)
+                )
+        for n, _ in self.nodes:
+            if (
+                isinstance(n, ast.Name)
+                and not isinstance(n.ctx, ast.Load)
+                and id(n) not in simple
+            ):
+                self._bind(n.id, None)
+
+    # -- driver -------------------------------------------------------------
+    def prove(self) -> None:
+        self._collect()
+        facts, owner = self.facts, self.owner
+        params = {a.arg for a in _args_of(self.node)}
+        local = params | set(self.bindings)
+        facts.shadow |= local
+        if facts.self_name in self.bindings:
+            facts.self_name = None
+
+        # ``cdef double char`` would not parse, hence the keyword list.
+        banned = self.captured | (local & _CYTHON_TYPE_KEYWORDS)
+        for name, values in self.bindings.items():
+            if any(v is None for v in values):
+                banned.add(name)
+        typed_params = self._float_params() - banned
+        banned |= params - typed_params
+        for n, _ in self.nodes:
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Name):
+                if n.func.id in _NAMESPACE_CALLS:
+                    banned |= local
+            elif isinstance(n, ast.Compare) and any(
+                isinstance(op, (ast.Is, ast.IsNot)) for op in n.ops
+            ):
+                # Identity of a number is lost in a C variable.
+                banned.update(
+                    x.id for x in (n.left, *n.comparators) if isinstance(x, ast.Name)
+                )
+
+        # ``cdef list x`` means something else where ``list`` is a variable.
+        ctypes = {
+            k for k in _CTYPE
+            if k not in ("str", "list", "dict", "set") or self._builtin(k)
+        }
+        while True:
+            self._solve(banned, typed_params)
+            typed = {n for n, k in self.env.items() if k in ctypes}
+            flow = _Flow(typed)
+            end = flow.run(self.node.body, typed & params)
+            bad = flow.bad | {n for n in typed if not self._uses_ok(n)}
+            if not bad:
+                break
+            banned |= bad
+            typed_params -= bad
+
+        # Source order, so that the output is reproducible.
+        facts.kinds = {n: k for n, k in self.env.items() if n in typed}
+        facts.typed_args = {
+            a.arg: "double" for a in _args_of(self.node) if a.arg in typed_params and a.arg in typed
+        }
+        for name in typed:
+            if self.env[name] == "index":
+                facts.intervals[name] = self._index_interval(name)
+        returns = [n for n, _ in self.nodes if isinstance(n, ast.Return)]
+        facts.returns_float = bool(
+            returns
+            and end is None
+            and not self.is_generator
+            and isinstance(self.node, ast.FunctionDef)
+            and all(r.value is not None and self.kind(r.value) == "float" for r in returns)
+        )
+
+    def _float_params(self) -> Set[str]:
+        """Parameters the author declared as ``float`` (trusted mode only)."""
+        if not self.owner.trust:
+            return set()
+        a = self.node.args
+        positional = [*a.posonlyargs, *a.args]
+        defaults = dict(
+            zip([p.arg for p in positional[len(positional) - len(a.defaults):]], a.defaults)
+        )
+        defaults.update(
+            {p.arg: d for p, d in zip(a.kwonlyargs, a.kw_defaults) if d is not None}
+        )
+        out = set()
+        for p in [*positional, *a.kwonlyargs]:
+            if not self.owner._is_float_annotation(p.annotation):
+                continue
+            d = defaults.get(p.arg)
+            if d is None or const_int(d) is not None or self.kind(d) == "float":
+                out.add(p.arg)
+        return out
+
+    def _solve(self, banned: Set[str], typed_params: Set[str]) -> None:
+        """Least fixpoint of the kinds of all local names."""
+        env = self.env = {n: None for n in self.bindings}
+        for n in sorted(typed_params):
+            env[n] = "float"
+        for n in banned:
+            env[n] = UNKNOWN
+        changed = True
+        while changed:
+            changed = False
+            for name, values in self.bindings.items():
+                if env[name] == UNKNOWN:
+                    continue
+                kind = env[name]
+                for v in values:
+                    k = self._range_kind(v) if isinstance(v, ast.For) else self.kind(v)
+                    kind = self._join(kind, k)
+                if kind != env[name]:
+                    env[name] = kind
+                    changed = True
+        for name, kind in env.items():
+            if kind is None:
+                env[name] = UNKNOWN
+
+    @staticmethod
+    def _join(a: Optional[str], b: Optional[str]) -> Optional[str]:
+        if a is None:
+            return b
+        if b is None or a == b:
+            return a
+        return UNKNOWN
+
+    # -- checks on how a typed name is used --------------------------------------
+    def _loads(self, name: str) -> Iterator[ast.Name]:
+        for n, _ in self.nodes:
+            if isinstance(n, ast.Name) and n.id == name and isinstance(n.ctx, ast.Load):
+                yield n
+
+    def _uses_ok(self, name: str) -> bool:
+        kind = self.env[name]
+        if kind == "index":
+            return all(self._inside_own_loop(u, name) for u in self._loads(name))
+        if kind in ("mv1", "mv2"):
+            return all(self._buffer_use_ok(u, kind) for u in self._loads(name))
+        return True
+
+    def _inside_own_loop(self, use: ast.AST, name: str) -> bool:
+        child, parent = use, self.parent.get(id(use))
+        while parent is not None:
+            if (
+                isinstance(parent, ast.For)
+                and isinstance(parent.target, ast.Name)
+                and parent.target.id == name
+                and any(child is s for s in parent.body)
+            ):
+                return True
+            child, parent = parent, self.parent.get(id(parent))
+        return False
+
+    def _buffer_use_ok(self, use: ast.AST, kind: str) -> bool:
+        p = self.parent.get(id(use))
+        if isinstance(p, ast.Subscript) and p.value is use:
+            parts = p.slice.elts if isinstance(p.slice, ast.Tuple) else [p.slice]
+            return len(parts) == (1 if kind == "mv1" else 2) and all(
+                self._int_like(x) for x in parts
+            )
+        if isinstance(p, ast.Call) and isinstance(p.func, ast.Name):
+            return p.func.id == "len" and self._builtin("len")
+        if isinstance(p, ast.Attribute) and p.attr == "shape":
+            g = self.parent.get(id(p))
+            return (
+                isinstance(g, ast.Subscript) and g.value is p
+                and const_int(g.slice) is not None
+            )
+        return False
+
+    def _int_like(self, node: ast.AST) -> bool:
+        """An expression that can only be an int (never an array or tuple)."""
+        if self.kind(node) in ("int", "index"):
+            return True
+        if isinstance(node, ast.BinOp):
+            return self._int_like(node.left) and self._int_like(node.right)
+        if isinstance(node, ast.Name):
+            # ``range(n)`` in the same function rejects anything but an int.
+            if node.id in self.range_args and self._builtin("range"):
+                return len(self.bindings.get(node.id, ())) == 0
+        return False
+
+    # -- expression kinds --------------------------------------------------------
+    def _builtin(self, name: str) -> bool:
+        return name not in self.facts.shadow and self.owner.is_builtin(name)
+
+    def _range_kind(self, loop: ast.For) -> str:
+        if not self._builtin("range"):
+            return UNKNOWN
+        args = loop.iter.args
+        for a in args:
+            v = const_int(a)
+            if v is not None and abs(v) > INT64 // 2:
+                return UNKNOWN
+        if len(args) == 3 and not const_int(args[2]):
+            return UNKNOWN
+        if len(args) >= 2 and self._interval(args[0]) is None:
+            return UNKNOWN
+        return "index"
+
+    def _index_interval(self, name: str) -> Tuple[int, int]:
+        los, his = [], []
+        for loop in self.bindings[name]:
+            args = loop.iter.args
+            start = (0, 0) if len(args) == 1 else self._interval(args[0])
+            stop = self._interval(args[0] if len(args) == 1 else args[1])
+            step = const_int(args[2]) if len(args) == 3 else 1
+            if start is None:
+                return -INT64, INT64
+            lo, hi = start
+            if step > 0:
+                hi = hi + step * MAX_ITERATIONS
+                if stop is not None:
+                    hi = max(start[0], min(hi, stop[1] - 1))
+            else:
+                lo = lo + step * MAX_ITERATIONS
+                if stop is not None:
+                    lo = min(start[1], max(lo, stop[0] + 1))
+            los.append(lo)
+            his.append(hi)
+        return max(min(los), -INT64), min(max(his), INT64)
+
+    def _interval(self, node: ast.AST) -> Optional[Tuple[int, int]]:
+        """Bounds of a range() argument: constants, len() and sums of those."""
+        v = const_int(node)
+        if v is not None:
+            return v, v
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            if node.func.id == "len" and self._builtin("len"):
+                return 0, MAX_LEN
+        if isinstance(node, ast.Name) and self.env.get(node.id) == "index":
+            return -INT64 // 4, INT64 // 4
+        if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Sub)):
+            a, b = self._interval(node.left), self._interval(node.right)
+            if a is None or b is None:
+                return None
+            if isinstance(node.op, ast.Add):
+                out = a[0] + b[0], a[1] + b[1]
+            else:
+                out = a[0] - b[1], a[1] - b[0]
+            return out if -INT64 <= out[0] and out[1] <= INT64 else None
+        return None
+
+    def kind(self, node: ast.AST) -> Optional[str]:
+        """Exact Python type of an expression; None while still unknown."""
+        if isinstance(node, ast.Constant):
+            t = type(node.value)
+            if t in (bool, int, float, str):
+                return t.__name__
+            return UNKNOWN
+        if isinstance(node, ast.Name):
+            if node.id in self.env:
+                return self.env[node.id]
+            if node.id not in self.facts.shadow:
+                if self.owner.math_direct.get(node.id) in _MATH_CONST:
+                    return "float"
+            return UNKNOWN
+        if isinstance(node, ast.BinOp):
+            return self._binop_kind(node)
+        if isinstance(node, ast.UnaryOp):
+            if isinstance(node.op, ast.Not):
+                return "bool"
+            k = self.kind(node.operand)
+            if k == "float":
+                return UNKNOWN if isinstance(node.op, ast.Invert) else "float"
+            return "int" if k in ("int", "index", "bool") else (None if k is None else UNKNOWN)
+        if isinstance(node, ast.IfExp):
+            return self._join(self.kind(node.body), self.kind(node.orelse))
+        if isinstance(node, ast.BoolOp):
+            out: Optional[str] = None
+            for v in node.values:
+                out = self._join(out, self.kind(v))
+            return out
+        if isinstance(node, ast.Compare):
+            kinds = [self.kind(x) for x in (node.left, *node.comparators)]
+            if all(k in _NUM or k == "str" for k in kinds):
+                return "bool"
+            return None if None in kinds else UNKNOWN
+        if isinstance(node, ast.NamedExpr):
+            return self.kind(node.value)
+        if isinstance(node, ast.JoinedStr):
+            return "str"
+        if isinstance(node, (ast.List, ast.ListComp)):
+            return "list"
+        if isinstance(node, (ast.Dict, ast.DictComp)):
+            return "dict"
+        if isinstance(node, (ast.Set, ast.SetComp)):
+            return "set"
+        if isinstance(node, ast.Subscript):
+            base = self.kind(node.value)
+            if base is None:
+                return None
+            if base == "str":
+                return "str"
+            if base in ("mv1", "mv2"):
+                return "float"
+            if self._shape_of_buffer(node):
+                return "int"
+            return UNKNOWN
+        if isinstance(node, ast.Attribute):
+            if isinstance(node.value, ast.Name):
+                owner = node.value.id
+                if owner == self.facts.self_name and node.attr in self.facts.self_attrs:
+                    return "float"
+                if (
+                    owner in self.owner.math_names
+                    and owner not in self.facts.shadow
+                    and node.attr in _MATH_CONST
+                ):
+                    return "float"
+            return UNKNOWN
+        if isinstance(node, ast.Call):
+            return self._call_kind(node)
+        return UNKNOWN
+
+    def _shape_of_buffer(self, node: ast.Subscript) -> bool:
+        v = node.value
+        return (
+            isinstance(v, ast.Attribute)
+            and v.attr == "shape"
+            and self.kind(v.value) in ("mv1", "mv2")
+        )
+
+    def _binop_kind(self, node: ast.BinOp) -> Optional[str]:
+        a, b = self.kind(node.left), self.kind(node.right)
+        if a is None or b is None:
+            return None
+        op = node.op
+        if a == "str":
+            if isinstance(op, ast.Add) and b == "str":
+                return "str"
+            if isinstance(op, ast.Mult) and b in ("int", "index", "bool"):
+                return "str"
+            if isinstance(op, ast.Mod) and (b in _CTYPE or b in _NUM):
+                return "str"
+            return UNKNOWN
+        if a not in _NUM or b not in _NUM:
+            return UNKNOWN
+        if isinstance(op, ast.Div):
+            return "float"
+        if isinstance(op, ast.Pow):
+            e = const_int(node.right)
+            if e is None or e < 0:
+                return UNKNOWN
+            return "float" if a == "float" else "int"
+        if isinstance(op, (ast.Add, ast.Sub, ast.Mult, ast.FloorDiv, ast.Mod)):
+            return "float" if "float" in (a, b) else "int"
+        if isinstance(op, (ast.LShift, ast.RShift)) and "float" not in (a, b):
+            return "int"
+        return UNKNOWN
+
+    def _call_kind(self, node: ast.Call) -> Optional[str]:
+        f = node.func
+        if isinstance(f, ast.Name):
+            if f.id in self.facts.shadow:
+                return UNKNOWN
+            if self.owner.c_functions.get(f.id):
+                return "float"
+            if self.owner.math_direct.get(f.id) in _MATH_FLOAT:
+                return "float"
+            if self._builtin(f.id) and not node.keywords:
+                if f.id in ("float", "int", "bool"):
+                    return f.id
+                if f.id in ("len", "ord"):
+                    return "int"
+                if f.id in ("isinstance", "callable", "hasattr"):
+                    return "bool"
+                if f.id in ("sorted", "list"):
+                    return "list"
+                if f.id in ("dict", "set"):
+                    return f.id
+                if f.id in ("repr", "chr"):
+                    return UNKNOWN  # __repr__ may return a str subclass
+                if f.id == "abs" and len(node.args) == 1:
+                    k = self.kind(node.args[0])
+                    return "int" if k in ("bool", "index") else (
+                        k if k in (None, "int", "float") else UNKNOWN)
+                if f.id == "round" and node.args:
+                    k = self.kind(node.args[0])
+                    if k in _NUM:
+                        if len(node.args) == 1:
+                            return "int"
+                        d = const_int(node.args[1])
+                        return UNKNOWN if d is None else ("float" if k == "float" else "int")
+                    return None if k is None else UNKNOWN
+                if f.id in ("min", "max") and len(node.args) >= 2:
+                    if any(isinstance(a, ast.Starred) for a in node.args):
+                        return UNKNOWN
+                    out: Optional[str] = None
+                    for a in node.args:
+                        out = self._join(out, self.kind(a))
+                    return out if out in (None, "float", "int", "str") else UNKNOWN
+            return self._numpy_kind(node)
+        if isinstance(f, ast.Attribute):
+            if isinstance(f.value, ast.Name) and f.value.id not in self.facts.shadow:
+                if f.value.id in self.owner.math_names and f.attr in _MATH_FLOAT:
+                    return "float"
+            if self.owner.c_functions and self.owner.c_functions.get(ast.unparse(f)):
+                return "float"
+            base = self.kind(f.value)
+            if base is None:
+                return None
+            if base == "str":
+                return _STR_METHODS.get(f.attr, UNKNOWN)
+            if base == "dict" and f.attr == "copy" or base == "list" and f.attr == "copy":
+                return base
+            return self._numpy_kind(node)
+        return UNKNOWN
+
+    # -- numpy --------------------------------------------------------------------
+    def _numpy_kind(self, call: ast.Call) -> str:
+        """``mv1``/``mv2`` for constructors that certainly make float64 arrays."""
+        owner = self.owner
+        if not owner.trust or owner.resolver is None:
+            return UNKNOWN
+        f = call.func
+        if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name):
+            if f.value.id in self.facts.shadow or not owner.resolver.is_numpy_module(f.value.id):
+                return UNKNOWN
+            attr = f.attr
+        elif isinstance(f, ast.Name) and f.id not in self.facts.shadow:
+            attr = owner.resolver.numpy_direct_name(f.id)
+        else:
+            return UNKNOWN
+        args = list(call.args)
+        dtype = None
+        for kw in call.keywords:
+            if kw.arg != "dtype":
+                return UNKNOWN
+            dtype = kw.value
+        if attr in ("zeros", "ones", "empty") and len(args) == 2 and dtype is None:
+            dtype = args.pop()
+        if dtype is not None and not self._is_float64(dtype):
+            return UNKNOWN
+        if attr in ("zeros", "ones", "empty") and len(args) == 1:
+            return self._shape_kind(args[0])
+        if attr == "full" and len(args) == 2:
+            if dtype is None and self.kind(args[1]) != "float":
+                return UNKNOWN
+            return self._shape_kind(args[0])
+        if attr == "arange" and 1 <= len(args) <= 3:
+            kinds = [self.kind(a) for a in args]
+            if all(k in _NUM for k in kinds) and (dtype is not None or "float" in kinds):
+                return "mv1"
+        if attr == "linspace" and 2 <= len(args) <= 3:
+            if all(self.kind(a) in _NUM for a in args[:2]):
+                return "mv1"
+        if attr == "array" and len(args) == 1:
+            return self._literal_array(args[0], dtype is not None)
+        return UNKNOWN
+
+    def _is_float64(self, dtype: ast.AST) -> bool:
+        if isinstance(dtype, ast.Name):
+            return dtype.id == "float" and self._builtin("float")
+        if isinstance(dtype, ast.Constant):
+            return dtype.value in ("float64", "double", "float")
+        return isinstance(dtype, ast.Attribute) and dtype.attr in ("float64", "double")
+
+    def _shape_kind(self, shape: ast.AST) -> str:
+        if isinstance(shape, (ast.Tuple, ast.List)):
+            if all(self._int_like(e) for e in shape.elts):
+                return {1: "mv1", 2: "mv2"}.get(len(shape.elts), UNKNOWN)
+            return UNKNOWN
+        return "mv1" if self._int_like(shape) else UNKNOWN
+
+    def _literal_array(self, node: ast.AST, typed: bool) -> str:
+        ok = ("float", "int", "index") if typed else ("float",)
+        if not isinstance(node, (ast.List, ast.Tuple)) or not node.elts:
+            return UNKNOWN
+        if all(self.kind(e) in ok for e in node.elts):
+            return "mv1"
+        rows = node.elts
+        if all(isinstance(r, (ast.List, ast.Tuple)) and r.elts for r in rows):
+            if len({len(r.elts) for r in rows}) == 1 and all(
+                self.kind(e) in ok for r in rows for e in r.elts
+            ):
+                return "mv2"
+        return UNKNOWN

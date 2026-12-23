@@ -1,0 +1,9 @@
+{
+  "extern_headers": [
+    {
+      "header": "math.h",
+      "declarations": ["double sin(double x)", "double cos(double x)"]
+    }
+  ],
+  "cimport": []
+}
