@@ -1,3 +1,5 @@
+<img width="1072" height="738" alt="image" src="https://github.com/user-attachments/assets/284c03d2-26f2-4af9-b9fa-a8ddcaad684a" />
+
 # PyToPyX — Python → Cython (.pyx) translator and app packager
 
 **English** | [Русский](README_ru.md)
