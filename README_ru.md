@@ -1,29 +1,72 @@
-# PyToPyX — переводчик Python → Cython (.pyx) и упаковщик приложений
+# PyToPyX — конвертер Python в Cython
 
-[English](README.md) | **Русский**
+[English](README.md) · **Русский** · [Примеры](#примеры) · [Вывод типов](#что-выводится) · [MIT](LICENSE)
 
-PyToPyX — небольшой инструмент статического анализа на **чистом Python**
-(только stdlib `ast`), который делает две вещи:
+PyToPyX анализирует синтаксическое дерево Python (AST) и создаёт из файла `.py`
+редактируемый исходник Cython (`.pyx`). Можно проверить, какие типы инструмент
+вывел автоматически, и изменить код перед компиляцией.
 
-1. **Переводит** обычный `.py` файл в оптимизированный `.pyx` — исходник
-   Cython с выведенными объявлениями `cdef`/`cpdef`, дающими реальное
-   ускорение численного кода.
-2. **Упаковывает** Python-проект в нативное расширение `.pyd` или в полностью
-   **автономный `.exe`** со встроенным интерпретатором Python и всеми
-   зависимостями — сбор зависимостей, трассировка PE/DLL, перенос байткода,
-   компиляция C и линковка выполняются автоматически.
+| Задача | Команда |
+| --- | --- |
+| Посмотреть выведенные типы без записи файла `.pyx` | `python -m pytopyx example.py --no-write` |
+| Преобразовать Python в Cython | `python -m pytopyx example.py example.pyx` |
+| Собрать модуль `.pyd` для Windows | `python -m pytopyx build example.pyx` |
+| Упаковать приложение в `.exe` с интерпретатором и зависимостями | `python -m pytopyx embed main.py` |
 
-### Что нужно для сборки
+## Быстрый старт
 
-- **Перевод в `.pyx`** не требует ничего, кроме Python.
-- **Для `.exe` и `.pyd` нужен компилятор C.** Проще всего
-  [w64devkit](https://github.com/skeeto/w64devkit/releases/latest): скачайте
-  файл для x64, распакуйте его в `C:\w64devkit`, и PyToPyX найдёт его сам.
-  Подойдёт и Visual Studio Build Tools с компонентами C++. Проверить, что
-  нашлось: `python -m pytopyx compilers`.
-- **При запуске из исходников** сначала установите пакет:
-  `pip install -e ".[embed]"`. Он поставит Cython и pefile.
-  В готовый `pytopyx.exe` он уже входит.
+Используйте Python 3.9+ и активируйте виртуальное окружение. Последняя команда
+создаст `benchmarks.pyx` в корне проекта из [готового примера](tests/samples/bench/benchmarks.py).
+
+```bash
+git clone https://github.com/TimmeitX48/PytoPyx.git
+cd PytoPyx
+python -m pip install -e ".[embed]"
+python -m pytopyx tests/samples/bench/benchmarks.py benchmarks.pyx
+```
+
+Для перевода в `.pyx` компилятор C не нужен. При установке с опцией `[embed]`
+pip установит Cython и pefile.
+
+Предупреждение `nothing could be typed` для `build_inputs` означает, что PyToPyX оставил эту функцию без аннотаций. Файл при этом создаётся.
+
+## Как работает автоматический вывод типов?
+
+Сохраните эту функцию в `example.py` и выполните `python -m pytopyx example.py example.pyx`.
+
+```python
+def sum_indices(n):
+    total = 0.0
+    for i in range(n):
+        total += float(i)
+    return total
+```
+
+В `example.pyx` появятся два объявления. Для краткости мы опустили комментарии и директиву Cython.
+
+```cython
+def sum_indices(n):
+    cdef double total
+    cdef Py_ssize_t i
+    total = 0.0
+    for i in range(n):
+        total += float(i)
+    return total
+```
+
+Переменная `total` хранит числа с плавающей точкой, а `i` служит счётчиком цикла.
+Параметр `n` остаётся объектом Python. Чтобы оценить ускорение, скомпилируйте
+модуль и сравните результаты и время работы с исходной функцией.
+
+## Сборка для Windows
+
+Для `.pyd` и `.exe` нужен компилятор C. Распакуйте
+[w64devkit для x64](https://github.com/skeeto/w64devkit/releases/latest) в `C:\w64devkit`
+или установите Visual Studio Build Tools с компонентами C++.
+Проверьте доступные компиляторы командой `python -m pytopyx compilers`.
+Готовый `pytopyx.exe` уже включает Cython и pefile.
+
+<img width="1072" height="738" alt="PyToPyX" src="https://github.com/user-attachments/assets/284c03d2-26f2-4af9-b9fa-a8ddcaad684a" />
 
 ---
 
@@ -938,7 +981,7 @@ python -m venv .venv
 ```
 
 Extra `all` ставит `pytest`, `pytest-cov`, `Cython`, `numpy` и `pefile` для
-тестов и сборки. У самой библиотеки **ноль** зависимостей.
+тестов и сборки.
 
 ---
 
