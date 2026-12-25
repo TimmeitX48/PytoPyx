@@ -484,6 +484,25 @@ def test_push_emits_live_command():
     assert "--windowed" in body
     assert any(kind == "update" for kind, *_ in events)
 
+def test_a_script_given_to_the_program_is_not_overwritten(tmp_path, monkeypatch):
+    from pytopyx_gui.app import _AppState, _load, _push
+
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "settings"))
+    script = tmp_path / "main.py"
+    script.write_text("print(1)", encoding="utf-8")
+    app = _AppState()
+    app.autosave = True
+    _load(app, str(script))
+    _push(app)
+    assert app.settings.main == str(script)
+    assert script.read_text(encoding="utf-8") == "print(1)"
+
+    config = tmp_path / "build.json"
+    _load(app, str(config))
+    _push(app)
+    assert config.is_file()
+
+
 def test_choosing_another_program_replaces_the_previous_one():
     from pytopyx_gui.app import _AppState, _dropped, _set_main
 

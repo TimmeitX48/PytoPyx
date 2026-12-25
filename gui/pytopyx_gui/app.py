@@ -466,13 +466,21 @@ def _console_command(app: _AppState, value: str) -> None:
         _log("info", tr("commands"))
 
 
-def main(config_path: "str | None" = None) -> int:
+def _load(app: _AppState, path: "str | None") -> None:
+    """Load the settings.  *path* is a settings file (.json) or a file that was
+    dropped on the program's icon; the latter must never be written to."""
+    if path and path.lower().endswith(".json"):
+        app.settings = BuildSettings.load(path)
+        app.config_path = path
+        return
+    app.settings = BuildSettings.load()
+    if path:
+        _dropped(app, [os.path.abspath(path)])
+
+
+def main(path: "str | None" = None) -> int:
     app = _AppState()
-    if config_path:
-        app.settings = BuildSettings.load(config_path)
-        app.config_path = config_path
-    else:
-        app.settings = BuildSettings.load()
+    _load(app, path)
     set_language(app.settings.language)
 
     if not _bridge.available:
