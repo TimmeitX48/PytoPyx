@@ -715,3 +715,19 @@ class TestDataBundleHelpers:
         assert data["modules"][0]["name"] == "app"
         assert data["modules"][0]["strict_imports"] == ["json"]
         assert data["errors"][0]["name"] == "ghost"
+
+
+def test_ship_tcl_uses_the_folder_of_the_python_dll(tmp_path):
+    from pytopyx.compilers.discovery import PythonEnv
+    from pytopyx.compilers.embed.runtime import ship_tcl
+
+    app, out = tmp_path / "app", tmp_path / "out"
+    for name, script in (("tcl8.6", "init.tcl"), ("tk8.6", "tk.tcl")):
+        (app / "tcl" / name).mkdir(parents=True)
+        (app / "tcl" / name / script).write_text("", encoding="utf-8")
+    wrong = tmp_path / "wrong"
+    py = PythonEnv(wrong, wrong, wrong, app / "python312.dll", "python312")
+
+    assert ship_tcl(out, py)
+    assert (out / "tcl" / "tcl8.6" / "init.tcl").is_file()
+    assert (out / "tcl" / "tk8.6" / "tk.tcl").is_file()

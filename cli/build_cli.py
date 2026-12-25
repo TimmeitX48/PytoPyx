@@ -19,10 +19,12 @@ _REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(_REPO / "src"))
 sys.path.insert(0, str(_REPO / "cli"))
 
+from pytopyx.compilers.discovery import PythonEnv  # noqa: E402
 from pytopyx.compilers.embed.build import build_embed  # noqa: E402
 from pytopyx.compilers.embed.cache import write_code_hashes  # noqa: E402
 from pytopyx.compilers.embed.inno import _stage_inno  # noqa: E402
 from pytopyx.compilers.embed.pack import _sha256_file  # noqa: E402
+from pytopyx.compilers.embed.runtime import ship_tcl  # noqa: E402
 from pytopyx.depgraph import DependencyGraph  # noqa: E402
 
 # Third-party packages the CLI needs at run time (see ``_deps.py``).  Anything
@@ -162,6 +164,11 @@ def _stage_stdlib(out_dir: Path) -> None:
 
         shutil.copytree(src, dst, ignore=ignore)
         print(f"PytoPyx cli: staged {rel} ({src}) -> {rel}")
+
+    # Copied into the tkinter programs that users build.
+    shutil.rmtree(out_dir / "tcl", ignore_errors=True)
+    if not ship_tcl(out_dir, PythonEnv.detect()):
+        raise SystemExit("error: no tcl folder in base Python")
 
 
 def _stage_vpk_tools(out_dir: Path) -> None:

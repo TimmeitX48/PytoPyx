@@ -110,8 +110,14 @@ def ship_vc_runtime(out_dir: Path, py: PythonEnv) -> List[str]:
 
 def ship_tcl(out_dir: Path, py: PythonEnv) -> bool:
     """tkinter looks for its Tcl scripts in ``<sys.prefix>/tcl``."""
+    folders = [py.base]
+    if py.dll is not None:
+        folders.insert(0, py.dll.parent)
+    tcl = next((d / "tcl" for d in folders if (d / "tcl").is_dir()), None)
+    if tcl is None:
+        return False
     shipped = False
-    for src in sorted((py.base / "tcl").glob("t*[0-9].[0-9]*")):
+    for src in sorted(tcl.glob("t*[0-9].[0-9]*")):
         if (src / "init.tcl").is_file() or (src / "tk.tcl").is_file():
             shutil.copytree(
                 src, out_dir / "tcl" / src.name, dirs_exist_ok=True,
