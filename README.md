@@ -1,31 +1,71 @@
-<img width="1072" height="738" alt="image" src="https://github.com/user-attachments/assets/284c03d2-26f2-4af9-b9fa-a8ddcaad684a" />
+# PyToPyX — Python to Cython converter
 
-# PyToPyX — Python → Cython (.pyx) translator and app packager
+**English** · [Русский](README_ru.md) · [Examples](#examples) · [Type inference](#what-it-infers) · [MIT](LICENSE)
 
-**English** | [Русский](README_ru.md)
+PyToPyX turns a Python file (`.py`) into editable Cython source (`.pyx`).
+It walks the Python abstract syntax tree (AST) to infer types and insert
+Cython declarations. You can review and adjust the generated code before compiling it.
 
-PyToPyX is a small, **pure-Python** (stdlib `ast` only) static-analysis tool that
-does two things:
+| Task | Command |
+| --- | --- |
+| Preview inferred types without writing a `.pyx` file | `python -m pytopyx example.py --no-write` |
+| Convert Python to Cython | `python -m pytopyx example.py example.pyx` |
+| Compile a Windows extension module (`.pyd`) | `python -m pytopyx build example.pyx` |
+| Package a Windows `.exe` with the interpreter and dependencies | `python -m pytopyx embed main.py` |
 
-1. **Translates** a plain `.py` file into an optimized `.pyx` file — a Cython
-   source annotated with inferred `cdef`/`cpdef` declarations that give a real
-   speed-up on numerical code.
-2. **Packages** a Python project into a native `.pyd` extension or a fully
-   **standalone `.exe`** with the Python interpreter and every dependency
-   embedded — all dependency collection, PE/DLL tracing, bytecode shipping,
-   C compilation and linking handled automatically.
+## Quick start
 
-### What a build needs
+Use Python 3.9+ with a virtual environment activated. The last command translates
+a [sample from this repository](tests/samples/bench/benchmarks.py) into `benchmarks.pyx` in the project root.
 
-- **Translating to `.pyx`** needs nothing but Python.
-- **`.exe` and `.pyd` need a C compiler.** The easiest one is
-  [w64devkit](https://github.com/skeeto/w64devkit/releases/latest): download
-  the x64 file, unpack it to `C:\w64devkit`, and PyToPyX finds it by itself.
-  Visual Studio Build Tools with the C++ workload work too. Check what was
-  found with `python -m pytopyx compilers`.
-- **When running from source**, install the package first:
-  `pip install -e ".[embed]"`. It brings Cython and pefile; the prebuilt
-  `pytopyx.exe` already has them.
+```bash
+git clone https://github.com/TimmeitX48/PytoPyx.git
+cd PytoPyx
+python -m pip install -e ".[embed]"
+python -m pytopyx tests/samples/bench/benchmarks.py benchmarks.pyx
+```
+
+Translation needs no C compiler. Installing with `[embed]` pulls in Cython and pefile.
+
+`build_inputs` may trigger a `nothing could be typed` warning. PyToPyX still writes the file and leaves that function untyped.
+
+## How does automatic type inference work?
+
+Save this function as `example.py` and run `python -m pytopyx example.py example.pyx`.
+
+```python
+def sum_indices(n):
+    total = 0.0
+    for i in range(n):
+        total += float(i)
+    return total
+```
+
+Open `example.pyx` to see the two new declarations. The example below omits the generated comments and Cython directive.
+
+```cython
+def sum_indices(n):
+    cdef double total
+    cdef Py_ssize_t i
+    total = 0.0
+    for i in range(n):
+        total += float(i)
+    return total
+```
+
+PyToPyX infers `double` for the floating-point accumulator and `Py_ssize_t`
+for the loop counter. The unannotated argument `n` stays a Python object.
+To measure any speedup, compile the module and compare its results and runtime with the original function.
+
+## Windows builds
+
+Both `.pyd` and `.exe` builds require a C compiler. Unpack
+[w64devkit for x64](https://github.com/skeeto/w64devkit/releases/latest) to `C:\w64devkit`
+or install Visual Studio Build Tools with the C++ workload.
+Run `python -m pytopyx compilers` to check detection.
+The prebuilt `pytopyx.exe` already includes Cython and pefile.
+
+<img width="1072" height="738" alt="PyToPyX" src="https://github.com/user-attachments/assets/284c03d2-26f2-4af9-b9fa-a8ddcaad684a" />
 
 ---
 
@@ -38,7 +78,7 @@ python -m pytopyx [SUBCOMMAND] [POSITIONAL ARGS] [FLAGS]
 ```
 
 - The **default (no subcommand)** is the *translator* (`python -m pytopyx in.py out.pyx`).
-- The subcommands are `build`, `embed`, `install`, `libs`, and `clean-temp`.
+- The subcommands are `build`, `embed`, `compilers`, `install`, `libs`, and `clean-temp`.
 
 You can also run the legacy root wrapper `python translator.py ...` with the
 same translator arguments.
@@ -920,7 +960,7 @@ python -m venv .venv
 ```
 
 The `all` extra installs `pytest`, `pytest-cov`, `Cython`, `numpy` and `pefile`
-for tests and builds. The library itself has **zero dependencies**.
+for tests and builds.
 
 ---
 
