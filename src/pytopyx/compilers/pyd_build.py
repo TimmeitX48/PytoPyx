@@ -28,7 +28,7 @@ from ..proc import run_tool
 
 
 """Build native extension modules (.pyd) and whole packages from
-PyToPyX-generated Cython source, without setuptools or distutils."""
+PytoPyx-generated Cython source, without setuptools or distutils."""
 
 def _link(compiler: Compiler, c_file: Path, out_pyd: Path) -> None:
     py = PythonEnv.detect()

@@ -2,7 +2,7 @@
 
 Delegates ``-m <module>`` subprocess calls (``cython -m ...``, ``pip ...``)
 to the bundled interpreter, exactly like ``gui/entry.py`` does for the GUI;
-otherwise it runs the PyToPyX command-line interface.
+otherwise it runs the PytoPyx command-line interface.
 """
 
 import runpy

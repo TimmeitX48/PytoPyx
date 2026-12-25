@@ -94,7 +94,7 @@ def cleanup_temp_dirs(
 ) -> int:
     """Remove stale temp build dirs for *prefixes*.
 
-    Every prefix PyToPyX uses is swept when none are given.  *older_than_days*
+    Every prefix PytoPyx uses is swept when none are given.  *older_than_days*
     bounds the sweep to leftovers of interrupted runs (safe guard); set it to
     ``0`` (or pass *force* to ignore the age entirely) to delete every match.
     Returns the number of directories removed; never raises."""

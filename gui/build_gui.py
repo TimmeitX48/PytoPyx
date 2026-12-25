@@ -80,7 +80,7 @@ def _copy_native(out_dir: Path) -> None:
     for cand in _pyd_candidates():
         if cand.is_file() and cand.name == "appkit.pyd":
             _copy_staged(cand, libs / "appkit.pyd")
-            print(f"PyToPyX gui: staged appkit.pyd ({cand}) -> _libs")
+            print(f"PytoPyx gui: staged appkit.pyd ({cand}) -> _libs")
             break
     loader = Path(os.environ.get("PYTOPYX_GUI_LOADER", ""))
     if not loader.is_file():
@@ -91,12 +91,12 @@ def _copy_native(out_dir: Path) -> None:
                 break
     if loader.is_file():
         _copy_staged(loader, libs / "WebView2Loader.dll")
-        print(f"PyToPyX gui: staged WebView2Loader.dll ({loader}) -> _libs")
+        print(f"PytoPyx gui: staged WebView2Loader.dll ({loader}) -> _libs")
     for legacy in ("appkit.pyd", "WebView2Loader.dll"):
         stale = out_dir / legacy
         if stale.is_file():
             stale.unlink()
-            print(f"PyToPyX gui: removed legacy root copy {stale.name}")
+            print(f"PytoPyx gui: removed legacy root copy {stale.name}")
 
 
 def _stage_devkit(out_dir: Path) -> None:
@@ -115,14 +115,14 @@ def _stage_devkit(out_dir: Path) -> None:
     include = out_dir / "include"
     if (base / "include" / "Python.h").is_file():
         if _dir_signature(base / "include") == _dir_signature(include):
-            print("PyToPyX gui: include/ unchanged; skipping header copy")
+            print("PytoPyx gui: include/ unchanged; skipping header copy")
         else:
             shutil.rmtree(include, ignore_errors=True)
             shutil.copytree(base / "include", include)
-            print(f"PyToPyX gui: staged CPython headers ({base / 'include'}) -> include")
+            print(f"PytoPyx gui: staged CPython headers ({base / 'include'}) -> include")
     elif include.exists() and not (include / "Python.h").is_file():
         shutil.rmtree(include, ignore_errors=True)
-        print("PyToPyX gui: kept empty include/ but no Python.h", file=sys.stderr)
+        print("PytoPyx gui: kept empty include/ but no Python.h", file=sys.stderr)
 
     libs_dir = out_dir / "libs"
     if libs_dir.is_dir():
@@ -132,10 +132,10 @@ def _stage_devkit(out_dir: Path) -> None:
         if cand.is_file():
             libs_dir.mkdir(parents=True, exist_ok=True)
             shutil.copy2(cand, libs_dir / cand.name)
-            print(f"PyToPyX gui: staged import lib ({cand.name}) -> libs")
+            print(f"PytoPyx gui: staged import lib ({cand.name}) -> libs")
             staged_lib = True
     if not staged_lib:
-        print("PyToPyX gui: no import library found in base Python; "
+        print("PytoPyx gui: no import library found in base Python; "
               "gcc will need gendef/dlltool at build time", file=sys.stderr)
 
     bundle_cc = os.environ.get("PYTOPYX_GUI_BUNDLE_COMPILER", "").strip()
@@ -147,11 +147,11 @@ def _stage_devkit(out_dir: Path) -> None:
         else:
             tooling = out_dir / "tooling"
             if _dir_signature(root) == _dir_signature(tooling):
-                print("PyToPyX gui: tooling/ unchanged; skipping toolchain copy")
+                print("PytoPyx gui: tooling/ unchanged; skipping toolchain copy")
             else:
                 shutil.rmtree(tooling, ignore_errors=True)
                 shutil.copytree(root, tooling)
-                print(f"PyToPyX gui: staged MinGW-w64 toolchain ({root}) -> tooling")
+                print(f"PytoPyx gui: staged MinGW-w64 toolchain ({root}) -> tooling")
 
 
 def _stage_vpk_tools(out_dir: Path) -> None:
@@ -172,14 +172,14 @@ def _stage_vpk_tools(out_dir: Path) -> None:
                 source = cand
                 break
         if source is None:
-            print(f"PyToPyX gui: warning: {name} not found; cultivate it in "
+            print(f"PytoPyx gui: warning: {name} not found; cultivate it in "
                   "the Rust workspace (cargo build --release -p vpkpack, "
                   "-p unvpk, -p assetsrv) or drop it into tooling\\",
                   file=sys.stderr)
             continue
         tools.mkdir(parents=True, exist_ok=True)
         _copy_staged(source, tools / name)
-        print(f"PyToPyX gui: staged {name} ({source}) -> tooling")
+        print(f"PytoPyx gui: staged {name} ({source}) -> tooling")
 
 
 def _bake_vpk_hash() -> "Path | None":
@@ -197,13 +197,13 @@ def _bake_vpk_hash() -> "Path | None":
             source = cand
             break
     if source is None:
-        print("PyToPyX gui: no vpk.dll to hash; packer integrity check off",
+        print("PytoPyx gui: no vpk.dll to hash; packer integrity check off",
               file=sys.stderr)
         return None
     module = _REPO / "gui" / "_pytopyx_dll_hashes.py"
     module.write_text(
         "_VPK_DLL_SHA256 = %r\n" % _sha256_file(source), encoding="utf-8")
-    print(f"PyToPyX gui: baked vpk.dll SHA-256 ({source}) -> {module}")
+    print(f"PytoPyx gui: baked vpk.dll SHA-256 ({source}) -> {module}")
     return module
 
 
@@ -218,7 +218,7 @@ def main() -> int:
     hash_module = _bake_vpk_hash()
     code_hashes_path = write_code_hashes(
         _REPO / "src" / "pytopyx" / "_code_hashes.py")
-    print(f"PyToPyX gui: baked implementation hashes -> {code_hashes_path}")
+    print(f"PytoPyx gui: baked implementation hashes -> {code_hashes_path}")
     sources = [str(entry), str(deps)]
     if hash_module is not None:
         sources.append(str(hash_module))
@@ -242,7 +242,7 @@ def main() -> int:
     _stage_vpk_tools(out)
     _stage_docs(out)
     _stage_inno(out)
-    print(f"PyToPyX gui: built {out / 'pytopyx-gui.exe'}")
+    print(f"PytoPyx gui: built {out / 'pytopyx-gui.exe'}")
     return 0
 
 

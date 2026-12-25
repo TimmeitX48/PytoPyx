@@ -36,7 +36,7 @@ window.ipc = {
     if (m.type === "ready") {
       ptp.line("\u001ePTPCMD\u001epytopyx embed " + main + " -o C:\\projects\\weather\\dist --windowed");
       ptp.line("using [gcc] MinGW-w64 gcc 16.1.0: C:\\w64devkit\\bin\\gcc.exe", "info");
-      ptp.line("PyToPyX embed: timings: graph=2.30s cythonize=1.12s compile=1.05s", "info");
+      ptp.line("PytoPyx embed: timings: graph=2.30s cythonize=1.12s compile=1.05s", "info");
       if (new URLSearchParams(location.search).has("open"))
         requestAnimationFrame(() => {
           const more = document.querySelector(".advanced");

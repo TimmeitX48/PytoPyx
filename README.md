@@ -1,8 +1,8 @@
-# PyToPyX — Python to Cython converter
+# PytoPyx — Python to Cython converter
 
 **English** · [Русский](README_ru.md) · [Examples](#examples) · [Type inference](#what-it-infers) · [MIT](LICENSE)
 
-PyToPyX turns a Python file (`.py`) into editable Cython source (`.pyx`).
+PytoPyx turns a Python file (`.py`) into editable Cython source (`.pyx`).
 It walks the Python abstract syntax tree (AST) to infer types and insert
 Cython declarations. You can review and adjust the generated code before compiling it.
 
@@ -12,6 +12,15 @@ Cython declarations. You can review and adjust the generated code before compili
 | Convert Python to Cython | `python -m pytopyx example.py example.pyx` |
 | Compile a Windows extension module (`.pyd`) | `python -m pytopyx build example.pyx` |
 | Package a Windows `.exe` with the interpreter and dependencies | `python -m pytopyx embed main.py` |
+
+## Download
+
+**[Download PytoPyx for Windows x64](https://github.com/TimmeitX48/PytoPyx/releases/latest)**
+
+- `pytopyx-gui-<version>-win64.zip`: the desktop app.
+- `pytopyx-<version>-win64.zip`: the command-line tool.
+
+Unpack the archive and run `pytopyx-gui.exe` or `pytopyx.exe`.
 
 ## Quick start
 
@@ -27,7 +36,7 @@ python -m pytopyx tests/samples/bench/benchmarks.py benchmarks.pyx
 
 Translation needs no C compiler. Installing with `[embed]` pulls in Cython and pefile.
 
-`build_inputs` may trigger a `nothing could be typed` warning. PyToPyX still writes the file and leaves that function untyped.
+`build_inputs` may trigger a `nothing could be typed` warning. PytoPyx still writes the file and leaves that function untyped.
 
 ## How does automatic type inference work?
 
@@ -53,7 +62,7 @@ def sum_indices(n):
     return total
 ```
 
-PyToPyX infers `double` for the floating-point accumulator and `Py_ssize_t`
+PytoPyx infers `double` for the floating-point accumulator and `Py_ssize_t`
 for the loop counter. The unannotated argument `n` stays a Python object.
 To measure any speedup, compile the module and compare its results and runtime with the original function.
 
@@ -65,7 +74,7 @@ or install Visual Studio Build Tools with the C++ workload.
 Run `python -m pytopyx compilers` to check detection.
 The prebuilt `pytopyx.exe` already includes Cython and pefile.
 
-<img width="1072" height="738" alt="PyToPyX" src="https://github.com/user-attachments/assets/284c03d2-26f2-4af9-b9fa-a8ddcaad684a" />
+<img width="1072" height="738" alt="PytoPyx" src="https://github.com/user-attachments/assets/284c03d2-26f2-4af9-b9fa-a8ddcaad684a" />
 
 ---
 
@@ -150,7 +159,7 @@ python -m pytopyx input.py output.pyx --config external.json
 | `--strict` | exit with status 1 if any construct was left untyped or skipped |
 | `--quiet` | do not print the annotation summary to the console |
 | `--verbose` | also print the detailed log lines to the console |
-| `--version` | print the PyToPyX version and exit (also on `build`/`embed`/`clean-temp`) |
+| `--version` | print the PytoPyx version and exit (also on `build`/`embed`/`clean-temp`) |
 
 ### Console vs. detailed log
 
@@ -165,7 +174,7 @@ Example:
 
 ```bash
 $ python translator.py bench.py bench.pyx
-PyToPyX: generated bench.pyx from bench.py
+PytoPyx: generated bench.pyx from bench.py
   annotations: 4 (cdef-class 0, cdef-var 1, cpdef-func 1, arg 2, ret 0, loop-var 0)
   warnings: 1
     - function 'parse': nothing could be typed
@@ -370,18 +379,18 @@ roots `sys.path` at `dist\_libs\` at startup and then imports the real `main`.
 
 ### Native DLL tracing (`pefile`)
 
-To discover the companion DLLs of a C extension, PyToPyX uses the optional,
+To discover the companion DLLs of a C extension, PytoPyx uses the optional,
 pure-Python package [`pefile`](https://github.com/erocarrera/pefile) to read each binary's PE import table and copy every
 non-system DLL it imports (recursively). System DLLs (`kernel32`, `api-ms-win-*`,
 `ucrtbase`, `msvcrt`, …) are always skipped — Windows provides them.
 
 * Install it for **most accurate** results: `pip install pefile`
-* If it is not installed, PyToPyX falls back to copying the extension package's
+* If it is not installed, PytoPyx falls back to copying the extension package's
   declared native library directory (`.libs` / `bin`) wholesale, plus any
   same-directory DLL whose name relates to the extension. It never copies
   sibling `.pyd` modules or unrelated DLLs, so a bare `sqlite3` exe ships just
   `_sqlite3.pyd` + `sqlite3.dll`, not the whole stdlib `DLLs` folder. Either way
-  PyToPyX itself stays pure-Python.
+  PytoPyx itself stays pure-Python.
 
 ### Unresolvable imports
 
@@ -419,7 +428,7 @@ Every skipped import is listed with its reason in the build's diagnostics
 
 ### Installing third-party libraries (`install` / `libs`)
 
-PyToPyX cannot `pip install` inside a packaged `pytopyx.exe` (no pip, no
+PytoPyx cannot `pip install` inside a packaged `pytopyx.exe` (no pip, no
 compiler), so it ships its own tiny installer that talks to the **PyPI JSON
 API** with the stdlib only and writes wheels straight into the app's build
 search path:
@@ -808,7 +817,7 @@ every result (`tests/integration/test_python_equivalence.py`).
 ## Project layout
 
 ```
-PyToPyX/
+PytoPyx/
 ├── src/pytopyx/
 │   ├── __init__.py        # public API exports
 │   ├── models.py          # TypeInfo / FunctionInfo / Annotation dataclasses
@@ -1031,5 +1040,5 @@ print(annotations)                       # [Annotation(name=..., cython_type=...
 
 ## License
 
-PyToPyX is released under the [MIT License](LICENSE). Inno Setup in
+PytoPyx is released under the [MIT License](LICENSE). Inno Setup in
 `tooling\inno\` comes under [its own license](tooling/inno/license.txt).

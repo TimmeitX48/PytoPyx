@@ -589,7 +589,7 @@ _HEADER = """\
 use pyo3::prelude::*;
 use pyo3::types::{PyAny, PyDict, PyTuple};
 
-// PyToPyX-generated PyO3 module for the Rust backend (hybrid native/slow).
+// PytoPyx-generated PyO3 module for the Rust backend (hybrid native/slow).
 
 #[inline]
 #[allow(dead_code)]

@@ -5,7 +5,7 @@
 """
 
 import clr  # noqa: F401  # pythonnet: pywebview's Windows backends need the
-# .NET runtime; a plain top-level import also lets PyToPyX's embed
+# .NET runtime; a plain top-level import also lets PytoPyx's embed
 # auto-collector discover the whole pythonnet chain.
 
 from src.main import main

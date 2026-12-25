@@ -1,7 +1,7 @@
 //! vpk — GPAK asset packer as a C ABI DLL (`vpk.dll`).
 //!
 //! In-process replacement for the standalone `vpk.exe`: the host application
-//! (PyToPyX) loads this DLL via `ctypes` and calls [`vpk_pack`], so packing
+//! (PytoPyx) loads this DLL via `ctypes` and calls [`vpk_pack`], so packing
 //! needs no child process while producing byte-identical GPAK archives (the
 //! writer is the same `pack` module the CLI uses). Archives are GPAK v4,
 //! encrypted when a key is given.

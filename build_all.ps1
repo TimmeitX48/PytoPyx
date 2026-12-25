@@ -21,9 +21,9 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$PyToPyX = $PSScriptRoot
-$Native = Join-Path $PyToPyX "gui\native"
-$Python = Join-Path $PyToPyX ".venv\Scripts\python.exe"
+$PytoPyx = $PSScriptRoot
+$Native = Join-Path $PytoPyx "gui\native"
+$Python = Join-Path $PytoPyx ".venv\Scripts\python.exe"
 if (-not (Test-Path -LiteralPath $Python)) { $Python = "python" }
 
 function Step([string]$msg) {
@@ -47,7 +47,7 @@ if (-not $SkipFrontend) {
 }
 
 # --- 2. Rust window (appkit.dll -> tooling\appkit.pyd) -----------------------
-$pydDst = Join-Path $PyToPyX "tooling\appkit.pyd"
+$pydDst = Join-Path $PytoPyx "tooling\appkit.pyd"
 if (-not $SkipRust) {
     Step "cargo build --release (gui\native)"
     # Keep local paths out of the binary.  These flags replace the ones from
@@ -84,7 +84,7 @@ if ($procs) {
     $procs | Stop-Process -Force
     Write-Host "killed running pytopyx-gui"
 }
-Push-Location $PyToPyX
+Push-Location $PytoPyx
 try {
     & $Python gui\build_gui.py
     if ($LASTEXITCODE -ne 0) { throw "build_gui.py failed ($LASTEXITCODE)" }
@@ -95,7 +95,7 @@ try {
 # --- 4. Optional smoke test ----------------------------------------------------
 if ($Smoke) {
     Step "smoke: PYTOPYX_GUI_SMOKE roundtrip"
-    Push-Location $PyToPyX
+    Push-Location $PytoPyx
     try {
         $env:PYTOPYX_GUI_SMOKE = "1"
         & $Python -m pytest tests\test_gui.py::test_native_window_roundtrip -v
@@ -106,4 +106,4 @@ if ($Smoke) {
     }
 }
 
-Step "done: $(Join-Path $PyToPyX 'dist-gui\pytopyx-gui.exe')"
+Step "done: $(Join-Path $PytoPyx 'dist-gui\pytopyx-gui.exe')"

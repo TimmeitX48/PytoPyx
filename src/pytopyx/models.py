@@ -1,4 +1,4 @@
-"""Shared data model for PyToPyx.
+"""Shared data model for PytoPyx.
 
 Holds the small dataclasses that flow between the ``TypeInferencer`` and the
 ``PyxGenerator``. Keeping them in a dedicated module avoids circular imports

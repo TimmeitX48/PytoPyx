@@ -311,7 +311,7 @@ class Graph:
         """Serialize the resolution to a JSON-friendly manifest.
 
         Intended for ``ptp embed --dump-imports imports.json``: an exact,
-        human-readable snapshot of what PyToPyX resolved for every module
+        human-readable snapshot of what PytoPyx resolved for every module
         (project, stdlib, third-party), including which imports were lazy and
         which could not be resolved.  Useful when an import graph is "not
         what it should be" (e.g. an asset loaded via ``__file__`` instead of

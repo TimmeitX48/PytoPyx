@@ -499,7 +499,7 @@ def _build_embed(
                     installed_now = libsdl.fetch_missing_imports(missing)
                 except libsdl.LibsError as exc:
                     installed_now = []
-                    print(f"PyToPyX libs: auto-fetch skipped: {exc}")
+                    print(f"PytoPyx libs: auto-fetch skipped: {exc}")
                 if not installed_now:
                     break
                 fresh = libsdl.installed_dir()
@@ -510,7 +510,7 @@ def _build_embed(
             if dump_imports is not None:
                 _write_imports_manifest(dump_imports, graph)
             if graph.errors:
-                lines = ["PyToPyX embed: unable to auto-resolve these imports:\n"]
+                lines = ["PytoPyx embed: unable to auto-resolve these imports:\n"]
                 for e in graph.errors:
                     imp = f"  (imported by {e.importer})" if e.importer else ""
                     lines.append(f"  - {e.name}: {e.reason}{imp}")
@@ -568,12 +568,12 @@ def _build_embed(
         )
     main_module = resolved_main
     own_modules = sorted(set(embed_files) - {"_pytopyx_assets"})
-    print(f"PyToPyX embed: modules in the exe ({len(own_modules)}): "
+    print(f"PytoPyx embed: modules in the exe ({len(own_modules)}): "
           + ", ".join(own_modules))
     embedded = {Path(p).resolve() for p in embed_files.values()}
     for path in code_files:
         if path.resolve() not in embedded:
-            print(f"PyToPyX embed: warning: not embedded, not valid Python or "
+            print(f"PytoPyx embed: warning: not embedded, not valid Python or "
                   f"its name is taken: {path}")
 
     # Report real inputs before adding temporary generated modules.
@@ -801,7 +801,7 @@ def _build_embed(
     has_libs = bool(lib_plan or ext_libs)
     stdlib = next((d for d in sys_dirs if (Path(d) / "os.py").is_file()), None)
     if standalone and auto and stdlib is None:
-        print("PyToPyX embed: no standard library sources found; the exe will "
+        print("PytoPyx embed: no standard library sources found; the exe will "
               "need an installed Python")
     if standalone and auto and stdlib is not None and sys.platform == "win32":
         _phase("runtime")
@@ -988,7 +988,7 @@ def _build_embed(
         # the build time actually went (graph/translate/cythonize/compile/link
         # are all skipped on a warm build) instead of an opaque total.
         total = sum(sec for _, sec in _timings)
-        summary = "PyToPyX embed: timings: " + " ".join(
+        summary = "PytoPyx embed: timings: " + " ".join(
             f"{name}={sec:.2f}s" for name, sec in _timings
         ) + f" total={total:.2f}s"
         print(summary)

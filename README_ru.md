@@ -1,8 +1,8 @@
-# PyToPyX — конвертер Python в Cython
+# PytoPyx — конвертер Python в Cython
 
 [English](README.md) · **Русский** · [Примеры](#примеры) · [Вывод типов](#что-выводится) · [MIT](LICENSE)
 
-PyToPyX анализирует синтаксическое дерево Python (AST) и создаёт из файла `.py`
+PytoPyx анализирует синтаксическое дерево Python (AST) и создаёт из файла `.py`
 редактируемый исходник Cython (`.pyx`). Можно проверить, какие типы инструмент
 вывел автоматически, и изменить код перед компиляцией.
 
@@ -12,6 +12,15 @@ PyToPyX анализирует синтаксическое дерево Python 
 | Преобразовать Python в Cython | `python -m pytopyx example.py example.pyx` |
 | Собрать модуль `.pyd` для Windows | `python -m pytopyx build example.pyx` |
 | Упаковать приложение в `.exe` с интерпретатором и зависимостями | `python -m pytopyx embed main.py` |
+
+## Скачать
+
+**[Скачать PytoPyx для Windows x64](https://github.com/TimmeitX48/PytoPyx/releases/latest)**
+
+- `pytopyx-gui-<версия>-win64.zip`: программа с окном.
+- `pytopyx-<версия>-win64.zip`: программа для командной строки.
+
+Распакуйте архив и запустите `pytopyx-gui.exe` или `pytopyx.exe`.
 
 ## Быстрый старт
 
@@ -28,7 +37,7 @@ python -m pytopyx tests/samples/bench/benchmarks.py benchmarks.pyx
 Для перевода в `.pyx` компилятор C не нужен. При установке с опцией `[embed]`
 pip установит Cython и pefile.
 
-Предупреждение `nothing could be typed` для `build_inputs` означает, что PyToPyX оставил эту функцию без аннотаций. Файл при этом создаётся.
+Предупреждение `nothing could be typed` для `build_inputs` означает, что PytoPyx оставил эту функцию без аннотаций. Файл при этом создаётся.
 
 ## Как работает автоматический вывод типов?
 
@@ -66,7 +75,7 @@ def sum_indices(n):
 Проверьте доступные компиляторы командой `python -m pytopyx compilers`.
 Готовый `pytopyx.exe` уже включает Cython и pefile.
 
-<img width="1072" height="738" alt="PyToPyX" src="https://github.com/user-attachments/assets/284c03d2-26f2-4af9-b9fa-a8ddcaad684a" />
+<img width="1072" height="738" alt="PytoPyx" src="https://github.com/user-attachments/assets/284c03d2-26f2-4af9-b9fa-a8ddcaad684a" />
 
 ---
 
@@ -152,7 +161,7 @@ python -m pytopyx input.py output.pyx --config external.json
 | `--strict` | выход с кодом 1, если какая-либо конструкция осталась без типа или была пропущена |
 | `--quiet` | не печатать сводку аннотаций в консоль |
 | `--verbose` | дополнительно печатать строки подробного лога в консоль |
-| `--version` | показать версию PyToPyX и выйти (также работает в `build`/`embed`/`clean-temp`) |
+| `--version` | показать версию PytoPyx и выйти (также работает в `build`/`embed`/`clean-temp`) |
 
 ### Консоль против подробного лога
 
@@ -167,7 +176,7 @@ python -m pytopyx input.py output.pyx --config external.json
 
 ```bash
 $ python translator.py bench.py bench.pyx
-PyToPyX: generated bench.pyx from bench.py
+PytoPyx: generated bench.pyx from bench.py
   annotations: 4 (cdef-class 0, cdef-var 1, cpdef-func 1, arg 2, ret 0, loop-var 0)
   warnings: 1
     - function 'parse': nothing could be typed
@@ -377,19 +386,19 @@ DLL Python (`python312.dll`) всегда копируется рядом с exe
 
 ### Трассировка нативных DLL (`pefile`)
 
-Чтобы найти компаньон-DLL C-расширения, PyToPyX использует опциональный
+Чтобы найти компаньон-DLL C-расширения, PytoPyx использует опциональный
 чисто-Python пакет [`pefile`](https://github.com/erocarrera/pefile): читает PE
 таблицу импорта каждого бинарника и копирует каждую несистемную DLL,
 которую тот импортирует (рекурсивно). Системные DLL (`kernel32`, `api-ms-win-*`,
 `ucrtbase`, `msvcrt`, …) всегда пропускаются — их предоставляет Windows.
 
 * Установите его для **наибольшей точности**: `pip install pefile`
-* Если он не установлен, PyToPyX откатывается к копированию объявленного
+* Если он не установлен, PytoPyx откатывается к копированию объявленного
   нативного каталога библиотеки расширения (`.libs` / `bin`) целиком, плюс
   любых DLL в том же каталоге, чьё имя связано с расширением. Он никогда не
   копирует соседние модули `.pyd` или несвязанные DLL, так что голый exe
   `sqlite3` везёт только `_sqlite3.pyd` + `sqlite3.dll`, а не весь каталог
-  `DLLs` stdlib. В любом случае сам PyToPyX остаётся чисто-Python.
+  `DLLs` stdlib. В любом случае сам PytoPyx остаётся чисто-Python.
 
 ### Неразрешимые импорты
 
@@ -431,7 +440,7 @@ Qt, …). Поэтому:
 
 ### Установка сторонних библиотек (`install` / `libs`)
 
-PyToPyX не может выполнить `pip install` внутри упакованного `pytopyx.exe`
+PytoPyx не может выполнить `pip install` внутри упакованного `pytopyx.exe`
 (ни pip, ни компилятора нет), поэтому в нём есть собственный мини-установщик,
 который ходит в **PyPI JSON API** только средствами stdlib и кладёт скачанные
 колёса прямо в путь поиска будущих сборок:
@@ -826,7 +835,7 @@ Python-исходником, так что объявления `cdef extern` / 
 ## Структура проекта
 
 ```
-PyToPyX/
+PytoPyx/
 ├── src/pytopyx/
 │   ├── __init__.py        # публичный API
 │   ├── models.py          # датаклассы TypeInfo / FunctionInfo / Annotation
@@ -1025,5 +1034,5 @@ print(annotations)                       # [Annotation(name=..., cython_type=...
 
 ## Лицензия
 
-PyToPyX распространяется по [лицензии MIT](LICENSE). Inno Setup в
+PytoPyx распространяется по [лицензии MIT](LICENSE). Inno Setup в
 `tooling\inno\` — по [своей лицензии](tooling/inno/license.txt).

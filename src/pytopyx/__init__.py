@@ -1,6 +1,6 @@
-"""PyToPyX - Python to Cython (.pyx) translator and app packager.
+"""PytoPyx - Python to Cython (.pyx) translator and app packager.
 
-PyToPyX reads a plain Python source file via ``ast.parse``, runs a light
+PytoPyx reads a plain Python source file via ``ast.parse``, runs a light
 static type inference pass and emits an optimized ``.pyx`` file annotated
 with Cython ``cdef`` / ``cpdef`` declarations that give a real speed-up.
 Beyond one-shot translation it can compile the result into a native ``.pyd``

@@ -213,7 +213,7 @@ def test_cli_embed_dispatch_no_compiler(tmp_path, monkeypatch, capsys):
     rc = main(["embed", str(src / "app.py"), str(src / "lib1.py")])
     captured = capsys.readouterr()
     assert rc in (0, 1, 2)
-    assert "PyToPyX embed" in captured.out or "error" in captured.err
+    assert "PytoPyx embed" in captured.out or "error" in captured.err
 
 
 # ----------------------------------------------------------------------

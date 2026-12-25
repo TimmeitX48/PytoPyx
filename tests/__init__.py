@@ -1,1 +1,1 @@
-"""Test package for PyToPyX."""
+"""Test package for PytoPyx."""

@@ -9,7 +9,7 @@ use wry::{WebContext, WebViewBuilder, WebView};
 use crate::frontend;
 use crate::state::{self, Event, WindowCmd};
 
-const TITLE: &str = concat!("PyToPyX ", env!("CARGO_PKG_VERSION"));
+const TITLE: &str = concat!("PytoPyx ", env!("CARGO_PKG_VERSION"));
 const WIDTH: f64 = 1080.0;
 const HEIGHT: f64 = 720.0;
 const MIN_WIDTH: f64 = 820.0;
@@ -133,8 +133,8 @@ fn run_inner(rx: crossbeam_channel::Receiver<WindowCmd>) -> Result<(), String> {
     let ipc_proxy = proxy.clone();
     let mut context = WebContext::new(Some(std::path::PathBuf::from(
         std::env::var("LOCALAPPDATA")
-            .map(|p| std::path::Path::new(&p).join("PyToPyX").join("webview2"))
-            .unwrap_or_else(|_| "PyToPyX_webview2".into()),
+            .map(|p| std::path::Path::new(&p).join("PytoPyx").join("webview2"))
+            .unwrap_or_else(|_| "PytoPyx_webview2".into()),
     )));
     let webview = WebViewBuilder::new_with_web_context(&mut context)
         .with_background_color(background)

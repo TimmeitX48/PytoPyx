@@ -1,4 +1,4 @@
-"""Single source of truth for the PyToPyX version.
+"""Single source of truth for the PytoPyx version.
 
 Import it anywhere (CLI, package metadata, docs) so a release bumps exactly
 one value.

@@ -1,4 +1,4 @@
-# Development / testing requirements for PyToPyX.
+# Development / testing requirements for PytoPyx.
 #
 # Cython is the only required dependency and is installed with the package.
 # The rest are optional extras defined in pyproject.toml:

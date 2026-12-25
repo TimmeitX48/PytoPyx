@@ -1,4 +1,4 @@
-"""Logging setup for PyToPyX.
+"""Logging setup for PytoPyx.
 
 Two audience levels, as requested:
 
@@ -31,7 +31,7 @@ def setup_logger(
     quiet: bool = False,
     console: bool = True,
 ) -> logging.Logger:
-    """Create (or reuse) the PyToPyX logger.
+    """Create (or reuse) the PytoPyx logger.
 
     * ``logfile`` — path to the detailed log file.  When ``None`` no file
       handler is attached.  The parent directory is created if needed.

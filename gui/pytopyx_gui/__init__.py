@@ -1,4 +1,4 @@
-"""PyToPyX desktop GUI toolkit.
+"""PytoPyx desktop GUI toolkit.
 
 The heavy lifting (window, WebView2 host, native file dialogs) lives in the
 Rust ``appkit`` extension (a ``.pyd`` sharing the ABI of the bundled Python).

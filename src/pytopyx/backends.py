@@ -1,4 +1,4 @@
-"""Backend abstraction for PyToPyX.
+"""Backend abstraction for PytoPyx.
 
 The idea behind the backend seam is simple: the analysis pipeline
 (parse -> infer -> generate) produces a *typed IR* (the annotation maps

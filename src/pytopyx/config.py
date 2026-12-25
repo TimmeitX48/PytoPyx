@@ -1,4 +1,4 @@
-"""Load a PyToPyX JSON config and build a Cython prelude.
+"""Load a PytoPyx JSON config and build a Cython prelude.
 
 The config lets a user teach the tool about C library entry points that a plain
 ``.py`` source cannot express.  It is loaded from a JSON file (``--config`` on
@@ -37,11 +37,11 @@ from typing import List, Optional
 
 
 class ConfigError(ValueError):
-    """Raised when a PyToPyX config file is invalid."""
+    """Raised when a PytoPyx config file is invalid."""
 
 
 class Config:
-    """Parsed PyToPyX configuration."""
+    """Parsed PytoPyx configuration."""
 
     def __init__(
         self,

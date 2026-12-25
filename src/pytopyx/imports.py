@@ -1,4 +1,4 @@
-"""Import resolution for PyToPyX.
+"""Import resolution for PytoPyx.
 
 ``ModuleResolver`` answers two questions the type inference needs to ask about
 a module's imports:

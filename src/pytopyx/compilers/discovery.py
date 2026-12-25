@@ -111,7 +111,7 @@ def source_kind(source: Path) -> Optional[str]:
 W64DEVKIT_URL = "https://github.com/skeeto/w64devkit/releases/latest"
 
 NO_COMPILER_MESSAGE = (
-    "no C compiler found, and PyToPyX needs one to build .exe and .pyd files.\n"
+    "no C compiler found, and PytoPyx needs one to build .exe and .pyd files.\n"
     "Download w64devkit (free, no installation; pick the x64 file):\n"
     f"  {W64DEVKIT_URL}\n"
     "and unpack it to C:\\w64devkit -- it is found there automatically.\n"

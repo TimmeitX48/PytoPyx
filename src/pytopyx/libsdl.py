@@ -1,6 +1,6 @@
-"""Download and manage third-party Python libraries for PyToPyX builds.
+"""Download and manage third-party Python libraries for PytoPyx builds.
 
-PyToPyX ships libraries statically: an ``embed`` build copies every module it
+PytoPyx ships libraries statically: an ``embed`` build copies every module it
 can reach from its search dirs into ``_libs\\``.  This module is the "install"
 side.  It queries the PyPI JSON API, picks wheels compatible with the running
 interpreter/platform, unpacks them into a shared cache directory and records
@@ -53,7 +53,7 @@ DEFAULT_INDEX = "https://pypi.org"
 LIBS_ENVVAR = "PYTOPYX_LIBS_DIR"
 MANIFEST = "pytopyx-libs.json"
 _TIMEOUT = 60.0
-_UA = "pytopyx-libsdl/1.0 (+https://github.com/eukara/PyToPyX)"
+_UA = "pytopyx-libsdl/1.0 (+https://github.com/TimmeitX48/PytoPyx)"
 _ON_PROGRESS: "Optional[Callable[[str, str], None]]" = None
 
 # A lock file serialises the mutating operations (fetch / remove / upgrade) so

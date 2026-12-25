@@ -461,7 +461,7 @@ def _console_command(app: _AppState, value: str) -> None:
     elif cmd == "open":
         _handle(app, {"type": "open_output"})
     elif cmd == "version":
-        _log("info", f"PyToPyX {_pytopyx_version()}, Python {sys.version.split()[0]}")
+        _log("info", f"PytoPyx {_pytopyx_version()}, Python {sys.version.split()[0]}")
     elif cmd:
         _log("info", tr("commands"))
 

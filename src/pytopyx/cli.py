@@ -1,4 +1,4 @@
-"""Command-line interface for PyToPyX.
+"""Command-line interface for PytoPyx.
 
 Usage::
 
@@ -41,7 +41,7 @@ def _add_version(parser: argparse.ArgumentParser) -> None:
         "--version",
         action="version",
         version=f"%(prog)s {__version__}",
-        help="show the PyToPyX version and exit",
+        help="show the PytoPyx version and exit",
     )
 
 
@@ -163,7 +163,7 @@ def _pick_compiler(args: argparse.Namespace, command: str) -> "Compiler | None":
         if not available:
             print(f"error: {NO_COMPILER_MESSAGE}", file=sys.stderr)
             return None
-        print(f"PyToPyX {command}: compilers found:")
+        print(f"PytoPyx {command}: compilers found:")
         for c in available:
             print(f"  - [{c.kind}] {c.name}: {c.cc}")
         compiler = find_compiler(args.prefer)
@@ -171,13 +171,13 @@ def _pick_compiler(args: argparse.Namespace, command: str) -> "Compiler | None":
             print(f"error: no compiler of preferred kind '{args.prefer}' found",
                   file=sys.stderr)
             return None
-    print(f"PyToPyX {command}: using [{compiler.kind}] {compiler.name}: "
+    print(f"PytoPyx {command}: using [{compiler.kind}] {compiler.name}: "
           f"{compiler.cc}")
     return compiler
 
 
 def _cmd_compilers() -> int:
-    """List the C compilers PyToPyX can use; the first one is the default."""
+    """List the C compilers PytoPyx can use; the first one is the default."""
     available = discover_compilers()
     if not available:
         print(NO_COMPILER_MESSAGE)
@@ -202,7 +202,7 @@ def _cmd_build(argv: "list[str]") -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
-    print(f"PyToPyX build: built {out}")
+    print(f"PytoPyx build: built {out}")
     return 0
 
 
@@ -245,7 +245,7 @@ def _cmd_rust(argv: "list[str]") -> int:
     except CompilerError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
-    print(f"PyToPyX rust: built {out}")
+    print(f"PytoPyx rust: built {out}")
     return 0
 
 
@@ -476,11 +476,11 @@ def build_embed_parser() -> argparse.ArgumentParser:
 
 
 def _cmd_clean_temp(argv: "list[str]") -> int:
-    """``clean-temp`` subcommand: remove stale PyToPyX temp build dirs."""
+    """``clean-temp`` subcommand: remove stale PytoPyx temp build dirs."""
     parser = argparse.ArgumentParser(
         prog="pytopyx clean-temp",
         description=(
-            "remove temp directories left by interrupted PyToPyX builds "
+            "remove temp directories left by interrupted PytoPyx builds "
             "(pytopyx_embed_*, pytopyx_pkg_*, pytopyx-implib-*)"
         ),
     )
@@ -502,7 +502,7 @@ def _cmd_clean_temp(argv: "list[str]") -> int:
     args = parser.parse_args(argv)
     days = 0 if args.all else args.older_than
     removed = cleanup_temp_dirs(older_than_days=days, force=args.all)
-    print(f"PyToPyX clean-temp: removed {removed} temp dir(s)")
+    print(f"PytoPyx clean-temp: removed {removed} temp dir(s)")
     return 0
 
 
@@ -555,7 +555,7 @@ def _cmd_embed(argv: "list[str]") -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
-    print(f"PyToPyX embed: built {out}")
+    print(f"PytoPyx embed: built {out}")
     return 0
 
 
@@ -737,7 +737,7 @@ def main(argv: "list[str] | None" = None) -> int:
 
     if not args.quiet:
         what = "generated" if not args.no_write else "translated"
-        print(f"PyToPyX: {what} {dest} from {source}")
+        print(f"PytoPyx: {what} {dest} from {source}")
         print(
             f"  annotations: {len(annotations)} "
             f"(cdef-class {stats['cdef_class']}, cdef-var {stats['cdef']}, "

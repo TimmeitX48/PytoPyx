@@ -1,4 +1,4 @@
-"""Embed-build the PyToPyX command-line compiler into ``pytopyx.exe``
+"""Embed-build the PytoPyx command-line compiler into ``pytopyx.exe``
 (dogfood CLI).
 
 Mirrors ``gui/build_gui.py``: stages the CPython dev-kit (headers + import
@@ -66,7 +66,7 @@ def _stage_docs(out_dir: Path) -> None:
         for f in found:
             shutil.copy2(f.locate(), dst / f"{dist}.txt")
         if not found:
-            print(f"PyToPyX cli: warning: no license file for {dist}",
+            print(f"PytoPyx cli: warning: no license file for {dist}",
                   file=sys.stderr)
 
 
@@ -113,13 +113,13 @@ def _stage_devkit(out_dir: Path) -> None:
     include = out_dir / "include"
     if (base / "include" / "Python.h").is_file():
         if _dir_signature(base / "include") == _dir_signature(include):
-            print("PyToPyX cli: include/ unchanged; skipping header copy")
+            print("PytoPyx cli: include/ unchanged; skipping header copy")
         else:
             shutil.rmtree(include, ignore_errors=True)
             shutil.copytree(base / "include", include)
-            print(f"PyToPyX cli: staged CPython headers ({base / 'include'}) -> include")
+            print(f"PytoPyx cli: staged CPython headers ({base / 'include'}) -> include")
     else:
-        print("PyToPyX cli: no Python.h in base; self-hosting headers not staged",
+        print("PytoPyx cli: no Python.h in base; self-hosting headers not staged",
               file=sys.stderr)
 
     libs_dir = out_dir / "libs"
@@ -130,10 +130,10 @@ def _stage_devkit(out_dir: Path) -> None:
         if cand.is_file():
             libs_dir.mkdir(parents=True, exist_ok=True)
             shutil.copy2(cand, libs_dir / cand.name)
-            print(f"PyToPyX cli: staged import lib ({cand.name}) -> libs")
+            print(f"PytoPyx cli: staged import lib ({cand.name}) -> libs")
             staged = True
     if not staged:
-        print("PyToPyX cli: no import lib in base Python; gcc will need "
+        print("PytoPyx cli: no import lib in base Python; gcc will need "
               "gendef/dlltool at build time", file=sys.stderr)
 
 
@@ -151,7 +151,7 @@ def _stage_stdlib(out_dir: Path) -> None:
         src = base / rel
         dst = out_dir / rel
         if not src.is_dir():
-            print(f"PyToPyX cli: no {rel} in base Python; skipping",
+            print(f"PytoPyx cli: no {rel} in base Python; skipping",
                   file=sys.stderr)
             continue
         shutil.rmtree(dst, ignore_errors=True)
@@ -161,7 +161,7 @@ def _stage_stdlib(out_dir: Path) -> None:
             return [n for n in names if n in skip or n == "__pycache__"]
 
         shutil.copytree(src, dst, ignore=ignore)
-        print(f"PyToPyX cli: staged {rel} ({src}) -> {rel}")
+        print(f"PytoPyx cli: staged {rel} ({src}) -> {rel}")
 
 
 def _stage_vpk_tools(out_dir: Path) -> None:
@@ -175,12 +175,12 @@ def _stage_vpk_tools(out_dir: Path) -> None:
                 source = cand
                 break
         if source is None:
-            print(f"PyToPyX cli: warning: {name} not found; see gui/build_gui.py",
+            print(f"PytoPyx cli: warning: {name} not found; see gui/build_gui.py",
                   file=sys.stderr)
             continue
         tools.mkdir(parents=True, exist_ok=True)
         _copy_staged(source, tools / name)
-        print(f"PyToPyX cli: staged {name} ({source}) -> tooling")
+        print(f"PytoPyx cli: staged {name} ({source}) -> tooling")
 
 
 def _bake_vpk_hash() -> "Path | None":
@@ -192,13 +192,13 @@ def _bake_vpk_hash() -> "Path | None":
             source = cand
             break
     if source is None:
-        print("PyToPyX cli: no vpk.dll to hash; packer integrity check off",
+        print("PytoPyx cli: no vpk.dll to hash; packer integrity check off",
               file=sys.stderr)
         return None
     module = _REPO / "cli" / "_pytopyx_dll_hashes.py"
     module.write_text(
         "_VPK_DLL_SHA256 = %r\n" % _sha256_file(source), encoding="utf-8")
-    print(f"PyToPyX cli: baked vpk.dll SHA-256 ({source}) -> {module}")
+    print(f"PytoPyx cli: baked vpk.dll SHA-256 ({source}) -> {module}")
     return module
 
 
@@ -208,7 +208,7 @@ def main() -> int:
     hash_module = _bake_vpk_hash()
     code_hashes_path = write_code_hashes(
         _REPO / "src" / "pytopyx" / "_code_hashes.py")
-    print(f"PyToPyX cli: baked implementation hashes -> {code_hashes_path}")
+    print(f"PytoPyx cli: baked implementation hashes -> {code_hashes_path}")
     sources = [str(_REPO / "src" / "pytopyx" / "cli.py"),
                str(entry), str(deps)]
     if hash_module is not None:
