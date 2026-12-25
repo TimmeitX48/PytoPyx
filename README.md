@@ -66,6 +66,8 @@ PytoPyx infers `double` for the floating-point accumulator and `Py_ssize_t`
 for the loop counter. The unannotated argument `n` stays a Python object.
 To measure any speedup, compile the module and compare its results and runtime with the original function.
 
+Type hints are not required: PytoPyx infers types from the code itself. In `.pyx` and `.pyd` builds, a `float` annotation on a function argument also turns it into a C `double`.
+
 ## Windows builds
 
 Both `.pyd` and `.exe` builds require a C compiler. Unpack
