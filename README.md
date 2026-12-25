@@ -1,6 +1,6 @@
 # PytoPyx — Python to Cython converter
 
-**English** · [Русский](README_ru.md) · [Examples](#examples) · [Type inference](#what-it-infers) · [MIT](LICENSE)
+[Website](https://timmeitx48.github.io/) · **English** · [Русский](README_ru.md) · [Examples](#examples) · [Type inference](#what-it-infers) · [MIT](LICENSE)
 
 PytoPyx turns a Python file (`.py`) into editable Cython source (`.pyx`).
 It walks the Python abstract syntax tree (AST) to infer types and insert
