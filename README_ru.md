@@ -75,7 +75,10 @@ def sum_indices(n):
 Проверьте доступные компиляторы командой `python -m pytopyx compilers`.
 Готовый `pytopyx.exe` уже включает Cython и pefile.
 
-<img width="1072" height="738" alt="PytoPyx" src="https://github.com/user-attachments/assets/284c03d2-26f2-4af9-b9fa-a8ddcaad684a" />
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/TimmeitX48/PytoPyx/master/docs/window-ru-dark.png">
+  <img width="1072" alt="PytoPyx" src="https://raw.githubusercontent.com/TimmeitX48/PytoPyx/master/docs/window-ru-light.png">
+</picture>
 
 ---
 

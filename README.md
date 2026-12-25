@@ -74,7 +74,10 @@ or install Visual Studio Build Tools with the C++ workload.
 Run `python -m pytopyx compilers` to check detection.
 The prebuilt `pytopyx.exe` already includes Cython and pefile.
 
-<img width="1072" height="738" alt="PytoPyx" src="https://github.com/user-attachments/assets/284c03d2-26f2-4af9-b9fa-a8ddcaad684a" />
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/TimmeitX48/PytoPyx/master/docs/window-en-dark.png">
+  <img width="1072" alt="PytoPyx" src="https://raw.githubusercontent.com/TimmeitX48/PytoPyx/master/docs/window-en-light.png">
+</picture>
 
 ---
 
