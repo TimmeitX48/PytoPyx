@@ -415,7 +415,7 @@ def make_twin(fast, conditions: Set[Poly], unique) -> None:
     """Give *fast*, whose body is ready, a twin for contiguous arrays."""
     facts: FunctionFacts = fast.facts
     names = {
-        n: unique(n[:-1] + "d" if n.endswith("__a") else n + "__d")
+        n: unique("__d".join(n.rsplit("__a", 1)) if "__a" in n else n + "__d")
         for n, k in facts.kinds.items() if "[" in _CTYPE[k]
     }
     node = copy.deepcopy(fast.node)

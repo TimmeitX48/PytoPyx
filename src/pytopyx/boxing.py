@@ -367,7 +367,8 @@ class Boxer(ast.NodeTransformer):
         if isinstance(node, ast.Name):
             return {
                 "float": "double", "npf": "double", "real": "double", "num": "double",
-                "index": "int", "long": "int", "npi": "int",
+                "npf4": "double", "real4": "double", "num4": "double",
+                "index": "int", "long": "int", "npi": "int", "npi4": "int",
             }.get(kinds.get(node.id, ""), "obj")
         if isinstance(node, ast.Attribute):
             if self._is_float_attr(node):
@@ -421,7 +422,7 @@ class Boxer(ast.NodeTransformer):
             if isinstance(v, ast.Name) and v.id in kinds:
                 ctype = _CTYPE[kinds[v.id]]
                 if "[" in ctype:
-                    return "double" if "double" in ctype else "int"
+                    return "double" if "double" in ctype or "float" in ctype else "int"
                 return "?"
             if isinstance(v, (ast.Constant, ast.JoinedStr)):
                 return "?"

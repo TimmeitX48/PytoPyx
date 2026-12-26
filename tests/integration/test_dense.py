@@ -158,5 +158,5 @@ def test_overlapping_arrays(modules):
 def test_every_function_has_an_unchecked_body(modules):
     assert {
         f.qual for f in modules[2].inferencer._facts
-        if f.fast_arrays is not None and f.fast_arrays.twin is not None
+        if f.fast_arrays and f.fast_arrays[0].twin is not None
     } == set(NAMES)

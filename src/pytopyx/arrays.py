@@ -3,7 +3,8 @@
 Nothing is known about an argument, so such a function gets one more body
 (like the one of :class:`~pytopyx.prover._Specializer`).  It runs if the
 arguments turn out to be ordinary ``float64``/``int64`` arrays with the number
-of dimensions the code uses; any other call takes the ordinary body.
+of dimensions the code uses; any other call takes the ordinary body.  There are
+more such bodies for ``float32`` and ``int32``, see :data:`VARIANTS`.
 
 In that body ``a[i, j]`` goes through a typed memoryview of the same memory.
 Whatever else happens to the array uses the array object itself.
@@ -19,6 +20,11 @@ keep track of it:
 ``num``   the same, or a small ``int``: the loop started with ``s = 0``;
 ``npi``   a C ``long long`` that is a ``numpy.int64``.
 
+``npf4``, ``real4``, ``num4`` and ``npi4`` are the same for ``numpy.float32``
+and ``numpy.int32``.  A Python number takes the type of such a number since
+numpy 2: ``x + 0.1`` is rounded to ``float32`` if *x* is one, so with older
+versions these bodies do not run.
+
 Next to a ``real`` or ``num`` variable lives a C variable, its *tag*, which
 tells what it holds.  :class:`_Lower` turns a number into the right object
 wherever Python needs one.  The only thing lost are numpy's RuntimeWarnings.
@@ -31,7 +37,7 @@ import copy
 from typing import Dict, List, Optional, Set, Tuple
 
 from .dense import make_twin, prove
-from .libm import MAX_EXPONENT, NUMPY_POWER, PREFIX
+from .libm import MAX_EXPONENT, NUMPY_POWER, NUMPY_POWER4, PREFIX
 from .prover import (
     _CTYPE,
     _MATH_FLOAT,
@@ -49,12 +55,24 @@ from .prover import (
 )
 
 #: Marker calls, printed as C casts by the generator.
-CASTS = {"__ptp_double__": "<double>", "__ptp_int64__": "<long long>"}
+CASTS = {
+    "__ptp_double__": "<double>", "__ptp_float__": "<float>",
+    "__ptp_int64__": "<long long>", "__ptp_int32__": "<int>",
+}
 
 #: C-level kind of what the helpers return, see ``Boxer.ckind``.
 HELPERS = {
-    **{f: "double" for f in ("_ptp_div", "_ptp_fdiv", "_ptp_mod", "_ptp_abs", "__ptp_double__")},
-    **{f: "int" for f in ("_ptp_iadd", "_ptp_isub", "_ptp_imul", "__ptp_int64__")},
+    **{f: "double" for f in (
+        "_ptp_div", "_ptp_fdiv", "_ptp_mod", "_ptp_abs", "__ptp_double__",
+        "_ptp_div4", "_ptp_mod4", "_ptp_abs4", "__ptp_float__", "_ptp_as4",
+        "_ptp_radd4", "_ptp_rsub4", "_ptp_rmul4", "_ptp_rdiv4", "_ptp_rmod4",
+    )},
+    **{f: "int" for f in (
+        "_ptp_iadd", "_ptp_isub", "_ptp_imul", "__ptp_int64__",
+        "_ptp_iadd4", "_ptp_isub4", "_ptp_imul4", "__ptp_int32__",
+        "_ptp_weak4", "_ptp_weak4_object", "_ptp_store4", "_ptp_store4_int64",
+        "_ptp_store4_object",
+    )},
 }
 
 #: Printed once at the top of a module that needs it.
@@ -94,8 +112,10 @@ cdef object _ptp_ndarray = None
 cdef object _ptp_np_float64 = None
 cdef object _ptp_np_int64 = None
 
-cdef bint _ptp_is_array(object a, str kind, int ndim, Py_ssize_t cols, bint write) except -1:
-    """Is *a* a plain array of 8-byte numbers with the wanted shape?"""
+cdef bint _ptp_is_array(
+    object a, str kind, int ndim, Py_ssize_t cols, bint write, int size=8
+) except -1:
+    """Is *a* a plain array of numbers of *size* bytes with the wanted shape?"""
     global _ptp_ndarray, _ptp_np_float64, _ptp_np_int64
     if _ptp_ndarray is None:
         import sys
@@ -108,7 +128,7 @@ cdef bint _ptp_is_array(object a, str kind, int ndim, Py_ssize_t cols, bint writ
     if type(a) is not _ptp_ndarray or a.ndim != ndim:
         return False
     dtype = a.dtype
-    if dtype.kind != kind or dtype.itemsize != 8 or not dtype.isnative:
+    if dtype.kind != kind or dtype.itemsize != size or not dtype.isnative:
         return False
     flags = a.flags
     if not flags.aligned or (write and not flags.writeable):
@@ -142,27 +162,150 @@ cdef object _ptp_number(double x, int tag):
     return _ptp_np_float64(x) if tag == 1 else int(x) if tag == 2 else x
 '''
 
+#: Added if there is a body for float32 or int32.
+SUPPORT4 = '''
+cdef extern from *:
+    """
+    #define _PTP_TAG4(name, op) \\
+        static CYTHON_INLINE double name(double a, double b, int tag) { \\
+            return tag == 1 ? (double)((float)a op (float)b) : a op b; }
+    static CYTHON_INLINE double _ptp_as4(double a, int tag) {
+        return tag == 1 ? (double)(float)a : a;
+    }
+    _PTP_TAG4(_ptp_radd4, +)
+    _PTP_TAG4(_ptp_rsub4, -)
+    _PTP_TAG4(_ptp_rmul4, *)
+    _PTP_TAG4(_ptp_cdiv4, /)
+    static CYTHON_INLINE float _ptp_div4(float a, float b) { return a / b; }
+    static CYTHON_INLINE float _ptp_abs4(float a) { return (float)fabs(a); }
+    static CYTHON_INLINE float _ptp_mod4(float a, float b) {
+        float m = (float)fmod(a, b);
+        if (m) { if ((b < 0) != (m < 0)) m += b; }
+        else m = (float)copysign(0.0, b);
+        return m;
+    }
+    static CYTHON_INLINE double _ptp_rmod4(double a, double b, int t) {
+        return t == 1 ? (double)_ptp_mod4((float)a, (float)b) : _ptp_mod(a, b);
+    }
+    static CYTHON_INLINE int _ptp_iadd4(int a, int b) { return (int)((unsigned)a + (unsigned)b); }
+    static CYTHON_INLINE int _ptp_isub4(int a, int b) { return (int)((unsigned)a - (unsigned)b); }
+    static CYTHON_INLINE int _ptp_imul4(int a, int b) { return (int)((unsigned)a * (unsigned)b); }
+    """
+    double _ptp_as4(double, int) noexcept
+    double _ptp_radd4(double, double, int) noexcept
+    double _ptp_rsub4(double, double, int) noexcept
+    double _ptp_rmul4(double, double, int) noexcept
+    double _ptp_cdiv4(double, double, int) noexcept
+    double _ptp_rmod4(double, double, int) noexcept
+    float _ptp_div4(float, float) noexcept
+    float _ptp_abs4(float) noexcept
+    float _ptp_mod4(float, float) noexcept
+    int _ptp_iadd4(int, int) noexcept
+    int _ptp_isub4(int, int) noexcept
+    int _ptp_imul4(int, int) noexcept
+
+cdef object _ptp_np_float32 = None
+cdef object _ptp_np_int32 = None
+cdef object _ptp_one_int32 = None
+cdef int _ptp_numpy2 = -1
+
+cdef bint _ptp_is_weak() except -1:
+    """Do Python numbers take the type of the numpy number (numpy 2)?"""
+    global _ptp_numpy2, _ptp_np_float32, _ptp_np_int32, _ptp_one_int32
+    if _ptp_numpy2 < 0:
+        import sys
+        numpy = sys.modules["numpy"]
+        _ptp_np_float32 = numpy.float32
+        _ptp_np_int32 = numpy.int32
+        _ptp_one_int32 = numpy.zeros(1, _ptp_np_int32)
+        _ptp_numpy2 = type(_ptp_np_float32(1) + 0.5) is _ptp_np_float32
+    return _ptp_numpy2
+
+cdef double _ptp_rdiv4(double a, double b, int tag) except? -1:
+    """Division of numbers that are numpy's only if *tag* is 1."""
+    if b == 0 and tag != 1:
+        raise ZeroDivisionError("float division by zero")
+    return _ptp_cdiv4(a, b, tag)
+
+cdef int _ptp_weak4_object(object x) except? -1:
+    """A Python int next to an int32; numpy raises if it does not fit."""
+    if type(x) is int and -2147483648 <= x <= 2147483647:
+        return x
+    return _ptp_np_int32(0) + x
+
+cdef inline int _ptp_weak4(long long x) except? -1:
+    return <int>x if -2147483648 <= x <= 2147483647 else _ptp_weak4_object(x)
+
+cdef int _ptp_store4_object(object x) except? -1:
+    """What an element of an int32 array becomes; numpy raises here as well."""
+    if type(x) is int and -2147483648 <= x <= 2147483647:
+        return x
+    _ptp_one_int32[0] = x
+    return _ptp_one_int32[0]
+
+cdef inline int _ptp_store4(long long x) except? -1:
+    return <int>x if -2147483648 <= x <= 2147483647 else _ptp_store4_object(x)
+
+cdef inline int _ptp_store4_int64(long long x) except? -1:
+    if -2147483648 <= x <= 2147483647:
+        return <int>x
+    return _ptp_store4_object(_ptp_np_int64(x))
+
+cdef object _ptp_float32(float x):
+    return _ptp_np_float32(x)
+
+cdef object _ptp_int32(int x):
+    return _ptp_np_int32(x)
+
+cdef object _ptp_number4(double x, int tag):
+    return _ptp_np_float32(x) if tag == 1 else int(x) if tag == 2 else x
+'''
+
 MAX_NDIM = 4
 #: kinds of array views: ``w`` may be written, ``c`` is read-only.
 _VIEWS: Dict[str, Tuple[str, int]] = {}
+#: element type -> kind of an element, C type, name in numpy.
+_ELEMENTS = {
+    "f": ("npf", "double", "float64"),
+    "i": ("npi", "long long", "int64"),
+    "s": ("npf4", "float", "float32"),
+    "j": ("npi4", "int", "int32"),
+}
+#: Bodies to build: suffix of the C variables, element types instead of f and i.
+VARIANTS = (
+    ("__a", {}),
+    ("__a32", {"f": "s", "i": "j"}),
+    ("__af", {"f": "s"}),
+    ("__ai", {"i": "j"}),
+)
 for _n in range(1, MAX_NDIM + 1):
-    for _e, _c in (("f", "double"), ("i", "long long")):
+    for _e, (_, _c, _name) in _ELEMENTS.items():
         for _w, _const in (("w", ""), ("c", "const ")):
             _k = f"{_w}{_e}{_n}"
             _VIEWS[_k] = _e, _n
             _CTYPE[_k] = f"{_const}{_c}[{', '.join(':' * _n)}]"
-            _REASON[_k] = f"{_n}-D {'float64' if _e == 'f' else 'int64'} array"
+            _REASON[_k] = f"{_n}-D {_name} array"
             _CTYPE["d" + _k] = _CTYPE[_k][:-2] + "::1]"
             _REASON["d" + _k] = "contiguous " + _REASON[_k]
-_CTYPE.update(npf="double", real="double", num="double", npi="long long")
+_CTYPE.update(
+    npf="double", real="double", num="double", npi="long long",
+    npf4="float", real4="double", num4="double", npi4="int",
+)
 _REASON.update(
     npf="every assigned value is a numpy float64",
     real="every assigned value is a float or a numpy float64",
     num="every assigned value is a float, a numpy float64 or a small int",
     npi="every assigned value is a numpy int64",
+    npf4="every assigned value is a numpy float32",
+    real4="every assigned value is a float or a numpy float32",
+    num4="every assigned value is a float, a numpy float32 or a small int",
+    npi4="every assigned value is a numpy int32",
 )
 
-_NP = frozenset({"npf", "real", "num", "npi"})
+_FLOAT32 = frozenset({"npf4", "real4", "num4"})
+_TAGGED = frozenset({"real", "num", "real4", "num4"})
+_INTS = frozenset({"npi", "npi4"})
+_NP = frozenset({"npf"}) | _FLOAT32 | _TAGGED | _INTS
 _NUMBERS = _NP | {"float", "int", "index"}
 _ARITH = (ast.Add, ast.Sub, ast.Mult, ast.Div, ast.Mod)
 _ORDER = (ast.Lt, ast.LtE, ast.Gt, ast.GtE, ast.Eq, ast.NotEq)
@@ -256,6 +399,8 @@ class _ArrayProver(_FunctionProver):
             return "int"
         if both <= {"cint", "float", "npf", "real", "num"}:
             return "num" if both & {"cint", "num"} else "real"
+        if both <= {"cint", "float", *_FLOAT32}:
+            return "num4" if both & {"cint", "num4"} else "real4"
         return UNKNOWN
 
     def kind(self, node: ast.AST) -> Optional[str]:
@@ -272,10 +417,10 @@ class _ArrayProver(_FunctionProver):
             k = self.kind(node.operand)
             if k in _NP:
                 plain = isinstance(node.op, (ast.USub, ast.UAdd))
-                return k if plain and k in ("npf", "real") else UNKNOWN
+                return k if plain and k in ("npf", "real", "npf4", "real4") else UNKNOWN
         elif isinstance(node, ast.IfExp):
             k = super().kind(node)
-            return UNKNOWN if k in ("real", "num") else k
+            return UNKNOWN if k in _TAGGED else k
         elif isinstance(node, ast.BoolOp):
             k = super().kind(node)
             return UNKNOWN if k in _NP else k
@@ -284,7 +429,7 @@ class _ArrayProver(_FunctionProver):
             if base in _VIEWS:
                 elem, ndim = _VIEWS[base]
                 if self._full_index(node, ndim):
-                    return "npf" if elem == "f" else "npi"
+                    return _ELEMENTS[elem][0]
                 unknown = any(self.kind(p) is None for p in _subscript_parts(node))
                 return None if unknown else UNKNOWN
         elif isinstance(node, ast.Call):
@@ -297,28 +442,40 @@ class _ArrayProver(_FunctionProver):
                 kinds = {self.kind(a) for a in node.args}
                 if kinds & _NP:
                     if f.id == "abs":
-                        return next(iter(kinds & {"npf", "real"}), UNKNOWN)
+                        return next(iter(kinds & {"npf", "real", "npf4", "real4"}), UNKNOWN)
                     if None in kinds:
                         return None
-                    return "npf" if kinds == {"npf"} and len(node.args) > 1 else UNKNOWN
+                    same = kinds in ({"npf"}, {"npf4"}) and len(node.args) > 1
+                    return kinds.pop() if same else UNKNOWN
         return super().kind(node)
 
     @staticmethod
     def _np_binop(a: str, op: ast.operator, b: str, right: ast.expr) -> str:
         both = {a, b}
-        if isinstance(op, ast.Pow) and a == "npf":
+        if isinstance(op, ast.Pow) and a in ("npf", "npf4"):
             n = const_int(right)
-            return "npf" if n is not None and 0 <= n <= MAX_EXPONENT else UNKNOWN
+            return a if n is not None and 0 <= n <= MAX_EXPONENT else UNKNOWN
         if not isinstance(op, _ARITH) or not both <= _NUMBERS:
             return UNKNOWN
-        if "npi" in both:
-            if both <= {"npi", "int", "index"}:
+        if both & _INTS:
+            if both <= {*_INTS, "int", "index"}:
                 if isinstance(op, ast.Div):
                     return "npf"
-                return UNKNOWN if isinstance(op, ast.Mod) else "npi"
-            return UNKNOWN if "num" in both else "npf"
+                if isinstance(op, ast.Mod):
+                    return UNKNOWN
+                return "npi" if "npi" in both else "npi4"
+            return UNKNOWN if both & {"num", "num4"} else "npf"
         if "npf" in both:
             return "npf"
+        if both & _FLOAT32:
+            if both & {"real", "num"}:
+                return UNKNOWN
+            if "npf4" in both:
+                return "npf4"
+            if isinstance(op, ast.Mod) and not _nonzero(right):
+                return UNKNOWN
+            real = both & {"real4", "float"} or isinstance(op, ast.Div)
+            return "real4" if real else UNKNOWN
         if isinstance(op, ast.Mod) and not _nonzero(right):
             return UNKNOWN
         if "real" in both or "float" in both:
@@ -347,7 +504,7 @@ class _ArrayProver(_FunctionProver):
 
     def _int_like(self, node: ast.AST) -> bool:
         k = self.kind(node)
-        if k in ("int", "index", "npi"):
+        if k in ("int", "index") or k in _INTS:
             return True
         if k in _NUMBERS or k in _CTYPE:
             return False
@@ -393,9 +550,10 @@ class _ArrayProver(_FunctionProver):
             dtype = args.pop()
         elem = "f"
         if dtype is not None and not self._is_float64(dtype):
-            if not isinstance(dtype, ast.Attribute) or dtype.attr != "int64":
+            names = {name: e for e, (_, _, name) in _ELEMENTS.items()}
+            elem = names.get(getattr(dtype, "attr", ""), "")
+            if not elem:
                 return UNKNOWN
-            elem = "i"
         if name in ("zeros", "ones", "empty") and len(args) == 1:
             return self._shape_kind(args[0], elem)
         if name == "full" and len(args) == 2:
@@ -468,10 +626,16 @@ class _ArrayProver(_FunctionProver):
         kinds = {self.kind(p) for p in parts}
         if not kinds & _NP or not kinds <= _NUMBERS:
             return False
-        if kinds & {"real", "num", "float"} and not all(
+        if kinds & {"real", "num", "float", *_FLOAT32} and not all(
             self._exact(p) for p in parts if self.kind(p) == "int"
         ):
             return False  # a float is not rounded for a comparison
+        if kinds & _FLOAT32 and (
+            # What a number is rounded to depends on the one next to it.
+            kinds & {"real", "num"}
+            or not all(self.kind(p) in ("npf4", "npf", *_INTS) for p in parts[1:-1])
+        ):
+            return False
         return all(isinstance(op, _ORDER) for op in node.ops)
 
     def array_use_ok(self, use: ast.Name) -> bool:
@@ -492,9 +656,10 @@ class _ArrayProver(_FunctionProver):
             k = self.kind(g.value)
             if k is None or not isinstance(g.op, _ARITH):
                 return False
-            got = self._np_binop("npf" if elem == "f" else "npi", g.op, k, g.value)
-            plain = elem == "f" and not isinstance(g.op, (ast.Div, ast.Mod))
-            return got == ("npf" if elem == "f" else "npi") and (plain or self._repeatable(p))
+            got = self._np_binop(_ELEMENTS[elem][0], g.op, k, g.value)
+            plain = elem in "fs" and not isinstance(g.op, (ast.Div, ast.Mod))
+            fits = ("npf", "npf4") if elem in "fs" else _INTS
+            return got in fits and (plain or self._repeatable(p))
         value = None
         if isinstance(g, ast.Assign):
             value = g.value
@@ -503,7 +668,7 @@ class _ArrayProver(_FunctionProver):
             if isinstance(a, ast.Assign):
                 value = next((v for t, v in _pairs(a) or () if t is p), None)
         k = value is not None and self.kind(value)
-        return k in (_NUMBERS if elem == "f" else ("int", "index", "npi"))
+        return k in (_NUMBERS if elem in "fs" else ("int", "index", *_INTS))
 
 
 class ArraySpecializer(_Specializer):
@@ -511,7 +676,24 @@ class ArraySpecializer(_Specializer):
 
     prover_class = _ArrayProver
 
-    def build(self) -> Optional[FastBody]:
+    def build(self) -> List[FastBody]:
+        """The bodies for :data:`VARIANTS`."""
+        out: List[FastBody] = []
+        self.done = out
+        for suffix, elements in VARIANTS:
+            self.suffix, self.elements = suffix, elements
+            body = self._build()
+            if body is not None and self._is_new(body):
+                out.append(body)
+        return out
+
+    def _is_new(self, body: FastBody) -> bool:
+        """Does it have arrays of all types that make its variant?"""
+        views = [k[1] for c, _ in body.checks.values() for k in [body.facts.kinds[c]]
+                 if k in _VIEWS]
+        return all(e in views for e in self.elements.values())
+
+    def _build(self) -> Optional[FastBody]:
         base, facts = self.base, self.facts
         if not self._possible() or not any(
             isinstance(n, (ast.For, ast.While)) for n, _ in base.nodes
@@ -520,17 +702,21 @@ class ArraySpecializer(_Specializer):
         base._collect()
         arrays: Dict[str, Tuple[str, int]] = {}
         wanted: Dict[str, str] = {}
+        guessed: Set[str] = set()
         a = self.node.args
         for p in [*a.posonlyargs, *a.args, *a.kwonlyargs]:
             if p.arg in base.captured or p.arg in facts.typed_args:
                 continue
             guess = self._guess_array(p.arg)
             if guess is not None:
-                arrays[p.arg] = guess
+                guessed.add(guess[0])
+                arrays[p.arg] = self.elements.get(guess[0], guess[0]), guess[1]
                 continue
             scalar = self._guess(p)
             if scalar is not None:
                 wanted[p.arg] = scalar
+        if not guessed >= self.elements.keys():
+            return None
         opaque: Set[str] = set()
         self.small = False
         while arrays:
@@ -682,9 +868,11 @@ class ArraySpecializer(_Specializer):
     def _attempt(self, arrays, wanted, opaque):
         """The finished body, or the names to do without (none: give up)."""
         used = _all_names(self.node) | set(self.facts.kinds)
-        fast = self.facts.fast
-        if fast is not None:
-            used |= set(fast.facts.kinds) | _all_names(fast.node)
+        for fast in (self.facts.fast, *self.done):
+            for body in (fast, fast and fast.twin):
+                if body is not None:
+                    used |= set(body.facts.kinds) | _all_names(body.node)
+                    used |= set(body.tags)
 
         def unique(name: str) -> str:
             while name in used:
@@ -692,7 +880,7 @@ class ArraySpecializer(_Specializer):
             used.add(name)
             return name
 
-        cname = {n: unique(n + "__a") for n in (*arrays, *wanted)}
+        cname = {n: unique(n + self.suffix) for n in (*arrays, *wanted)}
         rebound = {n for n in wanted if n in self.base.bindings}
         template, cols, rows = self._template(arrays)
 
@@ -752,7 +940,7 @@ class ArraySpecializer(_Specializer):
 
         # ... then with the object wherever an object is needed.
         body = copy.deepcopy(template)
-        cview = {n: unique(n + "__a") for n in sorted(views & reads)}
+        cview = {n: unique(n + self.suffix) for n in sorted(views & reads)}
         plain = _FunctionProver(self.owner, FunctionFacts(body, self.facts.qual))
         rename = {**cname, **cview}
         self._rename_where(plain, rename, lambda n: (
@@ -786,9 +974,17 @@ class ArraySpecializer(_Specializer):
                 if k == "index" and self.small else
                 "int" if k == "index" else "number" if n in number else "float")
         for n, (e, d) in arrays.items():
+            name = _ELEMENTS[e][2]
             fast.checks[n] = cname[n], (
-                f"_ptp_is_array({{0}}, {e!r}, {d}, {cols.get(n, -1)}, {n in written})"
+                f"_ptp_is_array({{0}}, {name[0]!r}, {d}, {cols.get(n, -1)}, {n in written}"
+                + (")" if name.endswith("64") else ", 4)")
                 + (" and _ptp_is_small({0})" if self.small else ""))
+        if any(k in ("npf4", "npi4") or k[1:2] in ("s", "j") and k in _VIEWS
+               for k in facts.kinds.values()):
+            # The first check has made sure that numpy is there.
+            last = next(reversed(arrays))
+            fast.checks[last] = cname[last], fast.checks[last][1] + " and _ptp_is_weak()"
+            fast.narrow = True
         fast.renamed = {c: n for n, c in rename.items()}
 
         # Both bodies share one set of variables, so a name with another type
@@ -796,7 +992,7 @@ class ArraySpecializer(_Specializer):
         own = {}
         for name, kind in facts.kinds.items():
             if name not in fast.renamed and self.facts.kinds.get(name) != kind:
-                own[name] = unique(name + "__a")
+                own[name] = unique(name + self.suffix)
         for name in self.facts.kinds:
             if name not in facts.kinds:
                 if name in self.facts.typed_args:
@@ -814,7 +1010,7 @@ class ArraySpecializer(_Specializer):
                 own.get(n, n): v for n, v in getattr(prover, table).items()})
 
         tags = {
-            n: unique(n + "__t") for n, k in facts.kinds.items() if k in ("real", "num")
+            n: unique(n + "__t") for n, k in facts.kinds.items() if k in _TAGGED
         }
         lower = _Lower(prover, tags)
         lower.run(body)
@@ -894,10 +1090,14 @@ class ArraySpecializer(_Specializer):
         p = prover.parent.get(id(use))
         if isinstance(p, ast.BinOp) and isinstance(p.op, (ast.Add, ast.Sub, ast.Mult, ast.Div)):
             other = p.right if p.left is use else p.left
-            if prover.kind(other) == "npf" and not any(
+            if prover.kind(other) in ("npf", "npf4") and not any(
                 isinstance(n, ast.Name) and n.id == use.id for n in ast.walk(other)
             ):
                 return True
+        if isinstance(p, ast.AugAssign) and prover.kind(p.target) not in (
+            "float", "npf", "npf4", "real", "real4"
+        ):
+            return False  # an int stays an int there
         return _Specializer._same_for_int(prover, use)
 
 
@@ -927,7 +1127,7 @@ class _Lower:
     def tag(self, node: ast.expr) -> ast.expr:
         """C expression: 1 for a numpy number, 0 for a float, 2 for an int."""
         k = self.p.kind(node)
-        if k == "npf":
+        if k in ("npf", "npf4"):
             return ast.Constant(1)
         if k == "float":
             return ast.Constant(0)
@@ -940,7 +1140,7 @@ class _Lower:
         if isinstance(node, ast.Call):
             return self.tag(node.args[0])
         parts = [
-            self.tag(x) if self.p.kind(x) in ("real", "num") else ast.Constant(0)
+            self.tag(x) if self.p.kind(x) in _TAGGED else ast.Constant(0)
             for x in (node.left, node.right)
         ]
         return self._call("_ptp_tag", *parts)
@@ -1005,15 +1205,21 @@ class _Lower:
         if k in _NP:
             if want == "obj":
                 self.loss += self.weight
-                tag = self.tag(node) if k in ("real", "num") else None
+                tag = self.tag(node) if k in _TAGGED else None
                 value = self.value(node, k)
-                if k == "npi":
-                    return self._call("_ptp_int64", value)
-                if k == "npf":
-                    return self._call("_ptp_float64", value)
-                return self._call("_ptp_number", value, tag)
+                name = {"npi": "_ptp_int64", "npf": "_ptp_float64",
+                        "npi4": "_ptp_int32", "npf4": "_ptp_float32"}.get(k)
+                if name is not None:
+                    return self._call(name, value)
+                return self._call(
+                    "_ptp_number4" if k in _FLOAT32 else "_ptp_number", value, tag)
             value = self.value(node, k)
-            return self._call("__ptp_double__", value) if want == "c" and k == "npi" else value
+            if want == "c4":
+                return value if k == "npf4" else self._call("__ptp_float__", value)
+            wide = k not in _INTS and k != "npf4"
+            return value if want != "c" or wide else self._call("__ptp_double__", value)
+        if want == "c4":
+            return self._call("__ptp_float__", self.expr(node, "c"))
         if want != "c":
             return self.other(node, want)
         in_c = isinstance(node, ast.Name) and self.p._is_c(node)
@@ -1032,28 +1238,46 @@ class _Lower:
                 self.gain += self.weight
                 return self._element(node)
             node.slice = self.expr(node.slice, "obj")
-            return self._call("__ptp_int64__" if k == "npi" else "__ptp_double__", node)
+            return self._call({
+                "npi": "__ptp_int64__", "npi4": "__ptp_int32__", "npf4": "__ptp_float__",
+            }.get(k, "__ptp_double__"), node)
         self.gain += self.weight
+        want = "c4" if k == "npf4" else "c"
         if isinstance(node, ast.UnaryOp):
-            node.operand = self.expr(node.operand, "c")
+            node.operand = self.expr(node.operand, want)
             return node
         if isinstance(node, ast.IfExp):
             node.test = self.expr(node.test, "test")
-            node.body, node.orelse = self.expr(node.body, "c"), self.expr(node.orelse, "c")
+            node.body, node.orelse = self.expr(node.body, want), self.expr(node.orelse, want)
             return node
         if isinstance(node, ast.Call):
-            node.args = [self.expr(a, "c") for a in node.args]
+            node.args = [self.expr(a, want) for a in node.args]
             if node.func.id == "abs":
-                node.func.id = "_ptp_abs"
+                node.func.id = "_ptp_abs4" if k == "npf4" else "_ptp_abs"
             return node
         return self.arithmetic(node.left, node.op, node.right, k)
 
     def arithmetic(self, left, op, right, k: str) -> ast.expr:
-        if k == "npi":
+        if k in _INTS:
             name = {ast.Add: "_ptp_iadd", ast.Sub: "_ptp_isub", ast.Mult: "_ptp_imul"}[type(op)]
+            if k == "npi4":
+                return self._call(name + "4", self._int32(left), self._int32(right))
             return self._call(name, self.expr(left, "raw"), self.expr(right, "raw"))
         if isinstance(op, ast.Pow):
+            if k == "npf4":
+                return self._call(PREFIX + NUMPY_POWER4, self.expr(left, "c4"), right)
             return self._call(PREFIX + NUMPY_POWER, self.expr(left, "c"), right)
+        if k == "npf4":
+            a, b = self.expr(left, "c4"), self.expr(right, "c4")
+            if isinstance(op, (ast.Div, ast.Mod)):
+                return self._call("_ptp_div4" if isinstance(op, ast.Div) else "_ptp_mod4", a, b)
+            return ast.BinOp(a, op, b)
+        if k == "real4":
+            tag = self.tag(ast.BinOp(left, op, right))
+            name = {ast.Add: "add", ast.Sub: "sub", ast.Mult: "mul", ast.Div: "div",
+                    ast.Mod: "mod"}[type(op)]
+            return self._call(
+                f"_ptp_r{name}4", self.expr(left, "c"), self.expr(right, "c"), tag)
         safe = k == "npf" or _nonzero(right)
         tag = None
         if isinstance(op, ast.Div) and not safe:
@@ -1064,6 +1288,54 @@ class _Lower:
         if isinstance(op, ast.Div):
             return self._call("_ptp_div", a, b) if safe else self._call("_ptp_fdiv", a, b, tag)
         return ast.BinOp(a, op, b)
+
+    def _int32(self, node: ast.expr, store: bool = False) -> ast.expr:
+        """An operand for an int32, or a value for an element (*store*)."""
+        k = self.p.kind(node)
+        if k == "npi4":
+            return self.expr(node, "raw")
+        name = "_ptp_store4" if store else "_ptp_weak4"
+        if k == "npi":
+            return self._call(name + "_int64", self.expr(node, "raw"))
+        bounds = self.p.bounds_of(node)
+        value = const_int(node)
+        in_c = self.p._is_c(node) if value is None else abs(value) < 2**62
+        node = self.expr(node, "raw")
+        if in_c and bounds is not None and -SMALL <= bounds[0] and bounds[1] <= SMALL:
+            return self._call("__ptp_int32__", node)
+        return self._call(name if in_c else name + "_object", node)
+
+    def _assigned(self, target: ast.expr, value: ast.expr) -> ast.expr:
+        """*value* for ``target = value``."""
+        if not self.p._c_target(target):
+            return self.expr(value, "obj")
+        elem = ""
+        if isinstance(target, ast.Subscript):
+            elem = _VIEWS[self.p.kind(target.value)][0]
+        if elem == "j":
+            return self._int32(value, store=True)
+        # An int becomes a double first, then it is rounded again.
+        twice = elem == "s" and self.p.kind(value) in ("int", "index")
+        return self.expr(value, "c" if twice else "raw")
+
+    def _compared(self, parts: List[ast.expr]) -> List[ast.expr]:
+        """Operands of a comparison: a Python number next to a float32 is
+        rounded to one."""
+        kinds = [self.p.kind(x) for x in parts]
+        python = {"float", "int", "index", "real4", "num4"}
+        tags = [self.tag(x) if k in ("real4", "num4") else None for x, k in zip(parts, kinds)]
+        out = []
+        for i, x in enumerate(parts):
+            near = [j for j in (i - 1, i + 1) if 0 <= j < len(parts)]
+            if kinds[i] not in python:
+                out.append(self.expr(x, "c"))
+            elif any(kinds[j] == "npf4" for j in near):
+                out.append(self.expr(x, "c4"))
+            else:
+                tag = next((tags[j] for j in near if tags[j] is not None), None)
+                x = self.expr(x, "c")
+                out.append(self._call("_ptp_as4", x, tag) if tag is not None else x)
+        return out
 
     def _element(self, node: ast.Subscript) -> ast.Subscript:
         """``view[i, j]``: any integer will do as an index."""
@@ -1083,8 +1355,12 @@ class _Lower:
             mode = "obj"
             if want == "test" and self.p.compares_in_c(node):
                 kinds = {self.p.kind(x) for x in parts}
-                mode = "raw" if kinds <= {"npi", "int", "index"} else "c"
+                mode = "raw" if kinds <= {*_INTS, "int", "index"} else "c"
                 self.gain += self.weight
+                if kinds & _FLOAT32:
+                    parts = self._compared(parts)
+                    node.left, node.comparators = parts[0], parts[1:]
+                    return node
             parts = [self.expr(x, mode) for x in parts]
             node.left, node.comparators = parts[0], parts[1:]
             return node
@@ -1156,14 +1432,15 @@ class _Lower:
             if pairs is None:
                 tags = [(t, self.tag(s.value)) for t in s.targets
                         if isinstance(t, ast.Name) and t.id in self.tags]
-                in_c = all(self.p._c_target(t) for t in s.targets)
-                s.value = self.expr(s.value, "raw" if in_c else "obj")
+                if len(s.targets) == 1:
+                    s.value = self._assigned(s.targets[0], s.value)
+                else:
+                    in_c = all(self.p._c_target(t) for t in s.targets)
+                    s.value = self.expr(s.value, "raw" if in_c else "obj")
             else:
                 tags = [(t, self.tag(v)) for t, v in pairs
                         if isinstance(t, ast.Name) and t.id in self.tags]
-                s.value.elts = [
-                    self.expr(v, "raw" if self.p._c_target(t) else "obj") for t, v in pairs
-                ]
+                s.value.elts = [self._assigned(t, v) for t, v in pairs]
             s.targets = [self._target(t) for t in s.targets]
             return [s, *self._set_tags(tags)]
         if isinstance(s, ast.AnnAssign):
@@ -1172,7 +1449,7 @@ class _Lower:
             tags = []
             if isinstance(s.target, ast.Name) and s.target.id in self.tags:
                 tags = [(s.target, self.tag(s.value))]
-            s.value = self.expr(s.value, "raw" if self.p._c_target(s.target) else "obj")
+            s.value = self._assigned(s.target, s.value)
             s.target = self._target(s.target)
             return [s, *self._set_tags(tags)]
         if isinstance(s, ast.AugAssign):
@@ -1232,9 +1509,14 @@ class _Lower:
             isinstance(n, (ast.Subscript, ast.Div, ast.FloorDiv, ast.Mod))
             for n in ast.walk(s.value)
         )
-        if k != "npi" and isinstance(s.op, (ast.Add, ast.Sub, ast.Mult)) and ordered:
-            s.value = self.expr(s.value, "c")
+        # ``s += x`` is calculated in the type of C, which has to be the same.
+        single = k == "npf4" and self.p.kind(load) != "npf4" or k == "real4"
+        plain = isinstance(s.op, (ast.Add, ast.Sub, ast.Mult)) and k not in _INTS
+        if plain and ordered and not single:
+            s.value = self.expr(s.value, "c4" if k == "npf4" else "c")
             s.target = self._target(t)
             return [s, *self._set_tags(tags)]
         value = self.arithmetic(copy.deepcopy(load), s.op, s.value, k)
+        if k == "npi" and self.p.kind(load) == "npi4":
+            value = self._call("_ptp_store4_int64", value)
         return [ast.Assign([self._target(t)], value), *self._set_tags(tags)]

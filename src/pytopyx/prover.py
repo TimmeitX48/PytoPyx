@@ -434,11 +434,11 @@ class FunctionFacts:
         #: the second body of the function, for arguments of known types.
         self.fast: Optional["FastBody"] = None
         #: another one, for arguments that are numpy arrays.
-        self.fast_arrays: Optional["FastBody"] = None
+        self.fast_arrays: List["FastBody"] = []
 
     @property
     def fast_bodies(self) -> List["FastBody"]:
-        return [f for f in (self.fast_arrays, self.fast) if f is not None]
+        return [*self.fast_arrays, *([self.fast] if self.fast is not None else [])]
 
     @property
     def all_bodies(self) -> List["FastBody"]:
@@ -462,6 +462,8 @@ class FastBody:
         #: the same without index checks, if *conditions* hold on entry,
         #: see :mod:`pytopyx.dense`.
         self.twin: Optional["FastBody"] = None
+        #: it uses float32 or int32 arrays.
+        self.narrow = False
         self.conditions: List[str] = []
 
 

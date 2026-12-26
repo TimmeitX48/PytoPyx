@@ -771,7 +771,13 @@ if _ptp_is_array(a, 'f', 2, -1, False) and _ptp_is_array(b, 'f', 2, -1, False):
 ...      # lists, other types, subclasses of ndarray
 ```
 
-* Supported: `float64` and `int64`, one to four dimensions, any strides.
+* Supported: `float64`, `float32`, `int64` and `int32`, one to four dimensions, any
+  strides.
+* `float32` and `int32` have bodies of their own (`float[:, :]`, `int[:, :]`) and are
+  calculated like in numpy: `x + 0.1` stays a `float32`, sums of `int32` wrap around.
+  This needs numpy 2, whose rules they follow. With numpy 1 the ordinary body runs.
+* All float arrays of a call must have one type, and so must all int arrays. Otherwise
+  the ordinary body runs.
 * Values, their types (`numpy.float64`) and exceptions are the same as in Python.
   Division by zero gives `inf`, as in numpy. Only numpy's `RuntimeWarning`s are
   not issued.

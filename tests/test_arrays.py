@@ -100,3 +100,28 @@ def test_flat_index_is_calculated_in_c(tmp_path):
     assert "_ptp_is_small(a)" in src
     assert "(type(w) is int) and (-2147483647 <= w <= 2147483647)" in src
     assert "<object>" not in src[src.index("def f("):src.index("    s = 0.0\n    for")]
+
+
+def test_float32_and_int32_have_bodies_of_their_own(tmp_path):
+    src = translate(tmp_path, (
+        "def f(a, g):\n"
+        "    s = 0.0\n"
+        "    for i in range(len(a)):\n"
+        "        if g[i] == 1:\n"
+        "            s += a[i] * 0.1\n"
+        "    return s\n"
+    ))
+    for size_a, size_g in (("", ""), (", 4", ", 4"), (", 4", ""), ("", ", 4")):
+        assert (
+            f"if _ptp_is_array(a, 'f', 1, -1, False{size_a})"
+            f" and _ptp_is_array(g, 'i', 1, -1, False{size_g})"
+        ) in src
+    assert src.count("and _ptp_is_weak():") == 3
+    assert "<float>(s__a32) + a__a32[i] * <float>(0.1)" in src
+
+
+def test_no_int32_body_without_int_arrays(tmp_path):
+    src = translate(tmp_path, MATMUL)
+    assert src.count("if _ptp_is_array(") == 2
+    assert "const float[:, ::1]" in src
+    assert " int[:" not in src

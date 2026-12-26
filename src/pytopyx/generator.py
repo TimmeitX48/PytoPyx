@@ -20,7 +20,7 @@ import symtable
 from pathlib import Path
 from typing import Dict, List, Optional, Set
 
-from .arrays import CASTS, SUPPORT
+from .arrays import CASTS, SUPPORT, SUPPORT4
 from .boxing import OBJECT_MARK, Boxer
 from .libm import support as math_support
 from .models import Annotation, TypeInfo
@@ -128,7 +128,7 @@ class PyxGenerator:
         self.warnings = []
         self.pxds = {}
         self._decls = []
-        self._support = False
+        self._support = self._narrow = False
         self._warn_reserved(tree)
         # Import plans are keyed by the identity of the original nodes.
         unknown = self._unknown_names(tree)
@@ -152,6 +152,8 @@ class PyxGenerator:
         if self.uncondition_main_guard:
             self._flatten_main_guard(tree)
         support = SUPPORT if self._support else ""
+        if self._narrow:
+            support += SUPPORT4
         if boxer.math:
             support += ("\n" if support else "") + math_support(boxer.math)
         if support:
@@ -238,7 +240,8 @@ class PyxGenerator:
         declared = set(facts.kinds)
         for fast in facts.fast_bodies:
             decls += self._fast_body(fast, qual, declared, skip=at)
-        self._support |= facts.fast_arrays is not None
+        self._support |= bool(facts.fast_arrays)
+        self._narrow |= any(f.narrow for f in facts.fast_arrays)
         node.body[at:at] = decls
 
         if facts.as_cpdef:

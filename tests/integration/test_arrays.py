@@ -392,6 +392,6 @@ def test_every_function_gets_an_array_body(modules):
     translator = modules[2]
     without = {
         f.qual for f in translator.inferencer._facts
-        if f.fast_arrays is None and f.qual not in ("move", "is_none")
+        if not f.fast_arrays and f.qual not in ("move", "is_none")
     }
     assert without == {"int_values", "shared"}  # mostly need the objects

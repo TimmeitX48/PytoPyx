@@ -18,7 +18,7 @@ and ``log2`` (before 3.12).
 
 from __future__ import annotations
 
-from typing import Dict, Iterable
+from typing import Dict, Iterable, Tuple
 
 #: functions of the C library -> number of arguments.
 _LIBRARY = {
@@ -66,12 +66,15 @@ FUNCTIONS: Dict[str, int] = {
 #: ``x ** n`` for a float and for a numpy float64, *n* being a constant.
 FLOAT_POWER = "float_power"
 NUMPY_POWER = "numpy_power"
+#: the same for a numpy float32.
+NUMPY_POWER4 = "numpy_power4"
 PREFIX = "_ptp_"
+_POWERS = {FLOAT_POWER: "pow", NUMPY_POWER: "pow", NUMPY_POWER4: "powf"}
 #: larger exponents are left to Python.
 MAX_EXPONENT = 1000
 
 #: names of all helpers, each returns a C double.
-HELPERS = frozenset(PREFIX + f for f in (*FUNCTIONS, FLOAT_POWER, NUMPY_POWER))
+HELPERS = frozenset(PREFIX + f for f in (*FUNCTIONS, *_POWERS))
 
 _C_HEAD = '''\
     #if defined(_WIN32)
@@ -95,14 +98,14 @@ _C_HEAD = '''\
     #else
     #define _PTP_LIBM(name) (&name)
     #endif
-    #define _PTP_LIBM1(name) \\
-        static double (*volatile _ptp_p_##name)(double) = 0; \\
-        static CYTHON_INLINE double _ptp_c_##name(double x) { \\
-            double (*f)(double) = _ptp_p_##name; return f ? f(x) : (double)NAN; }
-    #define _PTP_LIBM2(name) \\
-        static double (*volatile _ptp_p_##name)(double, double) = 0; \\
-        static CYTHON_INLINE double _ptp_c_##name(double x, double y) { \\
-            double (*f)(double, double) = _ptp_p_##name; return f ? f(x, y) : (double)NAN; }
+    #define _PTP_LIBM1(name, T) \\
+        static T (*volatile _ptp_p_##name)(T) = 0; \\
+        static CYTHON_INLINE T _ptp_c_##name(T x) { \\
+            T (*f)(T) = _ptp_p_##name; return f ? f(x) : (T)NAN; }
+    #define _PTP_LIBM2(name, T) \\
+        static T (*volatile _ptp_p_##name)(T, T) = 0; \\
+        static CYTHON_INLINE T _ptp_c_##name(T x, T y) { \\
+            T (*f)(T, T) = _ptp_p_##name; return f ? f(x, y) : (T)NAN; }
 '''
 
 _FUNCTION1 = '''\
@@ -144,27 +147,35 @@ cdef inline double _ptp_numpy_power(double x, int n) except? -1:
     return _ptp_np_float64(x) ** (<object>n)
 '''
 
+_NUMPY_POWER4 = '''\
+cdef inline float _ptp_numpy_power4(float x, int n) except? -1:
+    cdef float r = _ptp_c_powf(x, <float>n)
+    if _ptp_isfinite(r):
+        return r
+    return _ptp_np_float32(x) ** (<object>n)
+'''
+
 
 def support(used: Iterable[str]) -> str:
     """Cython code with the helpers for the functions *used*."""
+    def types(name: str) -> Tuple[str, str]:
+        ctype = "float" if name == "powf" else "double"
+        return ctype, ", ".join([ctype] * _LIBRARY.get(name, 2))
+
     names = sorted(used)
-    library = sorted({
-        "pow" if n in (FLOAT_POWER, NUMPY_POWER) else n
-        for n in names if n not in _EXACT
-    })
+    library = sorted({_POWERS.get(n, n) for n in names if n not in _EXACT})
     lines = ['cdef extern from *:\n    """\n    #include <math.h>\n']
     if library:
         lines.append(_C_HEAD)
-    lines += [f"    _PTP_LIBM{_LIBRARY[n]}({n})\n" for n in library]
+    lines += [f"    _PTP_LIBM{_LIBRARY.get(n, 2)}({n}, {types(n)[0]})\n" for n in library]
     lines.append("    static void _ptp_load_libm(void) {\n")
     lines += [
-        f"        _ptp_p_{n} = (double (*)({', '.join(['double'] * _LIBRARY[n])}))"
-        f"_PTP_LIBM({n});\n"
+        f"        _ptp_p_{n} = ({types(n)[0]} (*)({types(n)[1]}))_PTP_LIBM({n});\n"
         for n in library
     ]
     lines.append('    }\n    """\n    void _ptp_load_libm() noexcept\n')
     lines += [
-        f"    double _ptp_c_{n}({', '.join(['double'] * _LIBRARY[n])}) noexcept\n"
+        f"    {types(n)[0]} _ptp_c_{n}({types(n)[1]}) noexcept\n"
         for n in library
     ]
     lines.append('''\
@@ -178,7 +189,8 @@ cdef object _ptp_math = __import__("math")
 _ptp_load_libm()
 
 ''')
-    special = {FLOAT_POWER: _FLOAT_POWER, NUMPY_POWER: _NUMPY_POWER, **_EXACT}
+    special = {FLOAT_POWER: _FLOAT_POWER, NUMPY_POWER: _NUMPY_POWER,
+               NUMPY_POWER4: _NUMPY_POWER4, **_EXACT}
     lines += [
         special.get(n) or (_FUNCTION1 if _LIBRARY[n] == 1 else _FUNCTION2).format(n)
         for n in names
