@@ -319,7 +319,10 @@ def copy_with_dependencies(
     parts = name.split(".")
     dest_dir = libs_dir.joinpath(*parts[:-1]) if len(parts) > 1 else libs_dir
     dest_dir.mkdir(parents=True, exist_ok=True)
-    dest = dest_dir / (parts[-1] + binpath.suffix)
+    # Under its own name: the package's data is copied as well, and a second
+    # name would mean a second copy of the file.
+    same = binpath.name.split(".")[0] == parts[-1]
+    dest = dest_dir / (binpath.name if same else parts[-1] + binpath.suffix)
     shutil.copy2(binpath, dest)
 
     if pefile_available():

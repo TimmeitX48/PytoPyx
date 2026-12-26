@@ -85,6 +85,17 @@ _TOLERANT_ANTI_BLOAT = {
     "pdb",
 }
 
+# Notebook and test tools that libraries use only when they already run inside
+# one.  Unlike the names above they are kept if a library imports them at the
+# top of a module, that is, if it cannot load without them.
+_DEV_TOOLS = {"IPython", "ipykernel", "pytest", "_pytest"}
+
+# Bridges to a GUI toolkit that only matter to a program that uses the toolkit,
+# and such a program imports it itself: importing module -> toolkits.
+_TOOLKIT_BRIDGES = {
+    "PIL.ImageQt": {"PyQt5", "PyQt6", "PySide2", "PySide6"},
+}
+
 # stdlib dotted names that are runtime aliases to real modules and therefore
 # have no ``<pkg>/<sub>.py`` file on disk: ``os.path`` is ``ntpath`` /
 # ``posixpath`` injected by ``os``, ``collections.abc`` lost its file in 3.14.
@@ -197,6 +208,20 @@ def _default_skip(name: str, path: "Optional[Path]") -> "Optional[str]":
             if allowed is not None and backend not in allowed:
                 return f"webview backend {backend!r} not used on {sys.platform}"
     return None
+
+
+def _imports_at_top(node: "ModuleNode", package: str) -> bool:
+    """Does *node* import *package* unconditionally when it is loaded?"""
+    for stmt in node.tree.body if node.tree is not None else ():
+        if isinstance(stmt, ast.Import):
+            names = [alias.name for alias in stmt.names]
+        elif isinstance(stmt, ast.ImportFrom) and not stmt.level:
+            names = [stmt.module or ""]
+        else:
+            continue
+        if any(name.split(".")[0] == package for name in names):
+            return True
+    return False
 
 
 def _under_test_tree(path: Path) -> bool:
@@ -573,6 +598,12 @@ class DependencyGraph:
             for prefix in _TOLERANT_ANTI_BLOAT:
                 if name == prefix or name.startswith(prefix + "."):
                     return f"lazy/optional anti-bloat (needed only when used)"
+        top = name.split(".")[0]
+        if importer.kind != "local" and importer.name.split(".")[0] != top:
+            if top in _DEV_TOOLS and not _imports_at_top(importer, top):
+                return "development tool, optional for the library"
+            if top in _TOOLKIT_BRIDGES.get(importer.name, ()):
+                return "GUI toolkit the program does not import"
         if self._skip_test_trees and node.path is not None and _under_test_tree(
             node.path
         ):

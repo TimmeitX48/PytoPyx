@@ -202,6 +202,17 @@ def test_fallback_skips_unrelated_siblings_and_pyd(tmp_path, monkeypatch):
     assert not (libs / "tcl86t.dll").exists(), "unrelated DLL must not be copied"
 
 
+def test_extension_keeps_its_file_name(tmp_path, monkeypatch):
+    """The package's data has the same file; two names would ship it twice."""
+    monkeypatch.setattr(nativeio, "pefile_available", lambda: False)
+    pyd = tmp_path / "pkg" / "_core.cp312-win_amd64.pyd"
+    pyd.parent.mkdir()
+    pyd.write_bytes(b"\x00" * 8)
+    libs = tmp_path / "_libs"
+    nativeio.copy_with_dependencies(libs, "pkg._core", pyd)
+    assert [p.name for p in (libs / "pkg").iterdir()] == [pyd.name]
+
+
 def test_dll_relates_to_module():
     assert nativeio._dll_relates_to_module("sqlite3", "_sqlite3")
     assert nativeio._dll_relates_to_module("libssl-3", "_ssl")

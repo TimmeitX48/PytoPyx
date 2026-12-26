@@ -334,6 +334,39 @@ class TestSkips:
         )
         assert "webview.platforms.winforms" in g.nodes
 
+    def test_optional_integrations_of_a_library(self, tmp_path):
+        """Pillow supports IPython and Qt; having them installed must not add
+        them to a program that only shows pictures."""
+        site = tmp_path / "site-packages"
+        _write(site, {
+            "PIL/__init__.py": "",
+            "PIL/Image.py": "def show():\n    from . import ImageShow, ImageQt\n",
+            "PIL/ImageShow.py": "try:\n    from IPython.display import display\n"
+                                "except ImportError:\n    pass\n",
+            "PIL/ImageQt.py": "try:\n    from PySide6.QtCore import QBuffer\n"
+                              "except ImportError:\n    pass\n",
+            "IPython/__init__.py": "",
+            "IPython/display.py": "import jedi\n",
+            "jedi.py": "",
+            "PySide6/__init__.py": "",
+            "PySide6/QtCore.py": "",
+            "widgets.py": "from IPython.display import display\n",
+        })
+        _write(tmp_path, {
+            "a.py": "from PIL import Image\n",
+            "b.py": "from PIL import Image\nfrom PySide6 import QtCore\n",
+            "c.py": "import widgets\n",
+        })
+
+        def tops(entry):
+            g = _collect(tmp_path, entry, sys_dirs=[site])
+            assert not g.errors
+            return {name.split(".")[0] for name in g.nodes}
+
+        assert tops("a.py") == {"a", "PIL"}
+        assert tops("b.py") == {"b", "PIL", "PySide6"}
+        assert {"IPython", "jedi"} <= tops("c.py")
+
     def test_tolerant_anti_bloat_skips_lazy_heavy(self, tmp_path):
         site = tmp_path / "site"
         _write(site, {

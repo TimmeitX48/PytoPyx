@@ -315,3 +315,17 @@ def test_exe_reads_packed_files_as_usual(tmp_path):
     assert not (tmp_path / "dist" / "frontend").exists()
     run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
     assert run.stdout.strip() == "ok", run.stderr
+
+
+def test_nothing_to_pack_ships_no_reader(tmp_path):
+    pytest.importorskip("Cython")
+    from pytopyx.compilers import build_embed, find_compiler
+
+    if find_compiler() is None:
+        pytest.skip("need a C compiler")
+    (tmp_path / "app.py").write_text("print('ok')\n", encoding="utf-8")
+    exe = build_embed([tmp_path / "app.py"], tmp_path / "dist", pack_assets=True,
+                      standalone=False)
+    assert not (tmp_path / "dist" / "_resources").exists()
+    done = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
+    assert done.stdout.strip() == "ok"

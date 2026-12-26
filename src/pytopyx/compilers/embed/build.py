@@ -423,6 +423,10 @@ def _build_embed(
     code_files = [path for d in data for path in _data_modules(Path(d))]
     listed_code = [*sources, *(p for p in map(Path, data) if p in code_files)]
     data = [d for d in data if not _only_code(Path(d))]
+    if pack_assets and not data:
+        pack_assets = False
+        # Reader DLLs of an earlier build that did pack something.
+        shutil.rmtree(out_dir / "_resources" / "vpk", ignore_errors=True)
 
     compiler = compiler or find_compiler()
     if compiler is None:
