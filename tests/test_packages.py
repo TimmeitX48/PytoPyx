@@ -30,7 +30,9 @@ def _add(site, name, code, requires=(), **more):
 def _shipped(tmp_path, site, code, **kw):
     _write(tmp_path / "app", {"app.py": code})
     stdlib = Path(ast.__file__).parent
-    graph = _collect(tmp_path / "app", "app.py", sys_dirs=[site, stdlib], **kw)
+    # On Linux the C modules of the library have a folder of their own.
+    dirs = [site, stdlib, stdlib / "lib-dynload"]
+    graph = _collect(tmp_path / "app", "app.py", sys_dirs=dirs, **kw)
     assert not graph.errors, graph.errors
     return graph, {
         name.split(".")[0] for name, node in graph.nodes.items()
