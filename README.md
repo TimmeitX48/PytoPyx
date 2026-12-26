@@ -898,7 +898,7 @@ PytoPyx/
 ├── tooling/                 # native tools (vpk/unvpk/assetsrv), Inno Setup
 │   └── vpk_packer/          # Rust sources of the native tools, build.ps1
 ├── demo/json-viewer/        # example app for `embed`
-├── docs/native-api.md       # GPAK format and native DLL C ABI (in Russian)
+├── docs/native-api.md       # GPAK format and native DLL C ABI
 ├── pytest.ini
 ├── pyproject.toml
 └── requirements.txt

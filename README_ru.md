@@ -597,7 +597,7 @@ monkey-patch'ит `pygame.image.load`, `pygame.font.Font`, `pygame.mixer.Sound` 
 `tooling\` → каталог сборки `target\release\`. Пакинг выполняется в процессе
 через C ABI `vpk.dll` (`vpk_pack`, загрузка через ctypes) — дочерний процесс
 `vpk.exe` не запускается. Полный формат GPAK и C ABI `unvpk`/`assetsrv`
-см. в [`docs/native-api.md`](docs/native-api.md).
+см. в [`docs/native-api_ru.md`](docs/native-api_ru.md).
 `_pytopyx_assets` уважает env-переменную
 `PYTOPYX_ASSETS_DIR` как переопределение места, где лежат pak-файлы и DLL.
 
@@ -914,7 +914,7 @@ PytoPyx/
 ├── tooling/                 # нативные инструменты (vpk/unvpk/assetsrv), Inno Setup
 │   └── vpk_packer/          # исходники инструментов на Rust, build.ps1
 ├── demo/json-viewer/        # пример приложения для `embed`
-├── docs/native-api.md       # формат GPAK и C ABI нативных DLL
+├── docs/native-api_ru.md    # формат GPAK и C ABI нативных DLL
 ├── pytest.ini
 ├── pyproject.toml
 └── requirements.txt
