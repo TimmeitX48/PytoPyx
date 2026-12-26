@@ -23,12 +23,13 @@ import subprocess
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Sequence, Set
+from typing import Callable, Dict, List, Optional, Sequence, Set, Tuple
 
-from pytopyx.imports import find_module_file, parse_file, resolve_relative, walk_path
+from pytopyx.imports import find_module_file, parse_file, walk_path
+from pytopyx.importscan import Imports, scan
+from pytopyx.modulefiles import ModuleFiles
+from pytopyx.packages import Package, PackageIndex, project_requirements
 from pytopyx.proc import NO_WINDOW
-
-_EXT_SUFFIXES = (".pyd", ".so", ".dylib")
 
 _builtin_cache: Set[str] = set()
 
@@ -49,58 +50,29 @@ _WEBVIEW_PLATFORMS = {
     "freebsd": {"gtk", "cef"},
 }
 
-# Module-name prefixes that are only ever needed when the app opts in at
-# runtime.  They are pruned ONLY when reached through a lazy/optional import
-# (tolerant edge) -- a hard top-level ``import`` always wins and the module is
-# shipped.  Mirrors Nuitka's anti-bloat entries:
-#   * optional web/server stacks pulled in lazily by real deps (bottle ->
-#     gevent/Jinja2, pywebview -> tornado);
-#   * build/compile-only toolchains (cffi -> setuptools shims) that translate
-#     nothing at run time;
-#   * dev/pydoc machinery nobody calls in production.
-_TOLERANT_ANTI_BLOAT = {
-    "numpy",
-    "numpy.lib",
-    "numpy.core",
-    "OpenGL",
-    "OpenGL_accelerate",
-    "jinja2",
-    "markupsafe",
-    "gevent",
-    "greenlet",
-    "tornado",
-    "psutil",
-    "zope",
-    "setuptools",
-    "pkg_resources",
-    "_distutils_hack",
-    "cffi.setuptools_ext",
-    "cffi.recompiler",
-    "cffi.verifier",
+# Tools for development and for building packages.  A library that can do without
+# them is shipped without them.
+_DEV_TOOLS = (
+    "IPython", "ipykernel", "pytest", "_pytest",
+    "setuptools", "pkg_resources", "_distutils_hack",
+    "cffi.setuptools_ext", "cffi.recompiler", "cffi.verifier",
     "cffi._shimmed_dist_utils",
-    "pydoc",
-    "pydoc_data",
-    "doctest",
-    "unittest",
-    "pdb",
-}
+    "pydoc", "pydoc_data", "doctest", "unittest", "pdb",
+)
 
-# Notebook and test tools that libraries use only when they already run inside
-# one.  Unlike the names above they are kept if a library imports them at the
-# top of a module, that is, if it cannot load without them.
-_DEV_TOOLS = {"IPython", "ipykernel", "pytest", "_pytest"}
-
-# Bridges to a GUI toolkit that only matter to a program that uses the toolkit,
-# and such a program imports it itself: importing module -> toolkits.
-_TOOLKIT_BRIDGES = {
-    "PIL.ImageQt": {"PyQt5", "PyQt6", "PySide2", "PySide6"},
-}
+# Packages a library offers as an extra are added if they are this small and
+# the program imports the library itself.
+_SMALL_EXTRA = 5_000_000
 
 # stdlib dotted names that are runtime aliases to real modules and therefore
 # have no ``<pkg>/<sub>.py`` file on disk: ``os.path`` is ``ntpath`` /
 # ``posixpath`` injected by ``os``, ``collections.abc`` lost its file in 3.14.
+# The frozen parts of importlib are inside the interpreter.
 # These are always available and never an auto-collection error.
-_STDLIB_ALIASES = {"os.path", "collections.abc"}
+_STDLIB_ALIASES = {
+    "os.path", "collections.abc",
+    "_frozen_importlib", "_frozen_importlib_external",
+}
 
 _host_site_cache: "dict[tuple, list]" = {}
 
@@ -160,7 +132,10 @@ def _known_locations() -> "List[Path]":
             sp = child / "Lib" / "site-packages"
             if sp.is_dir():
                 found.append(sp)
-    return found
+    # Extension modules only work with the Python they were built for, so its
+    # packages come first.
+    own = f"python{sys.version_info.major}{sys.version_info.minor}"
+    return sorted(found, key=lambda sp: sp.parents[1].name.lower() != own)
 
 
 def _host_site_packages() -> "List[Path]":
@@ -210,18 +185,8 @@ def _default_skip(name: str, path: "Optional[Path]") -> "Optional[str]":
     return None
 
 
-def _imports_at_top(node: "ModuleNode", package: str) -> bool:
-    """Does *node* import *package* unconditionally when it is loaded?"""
-    for stmt in node.tree.body if node.tree is not None else ():
-        if isinstance(stmt, ast.Import):
-            names = [alias.name for alias in stmt.names]
-        elif isinstance(stmt, ast.ImportFrom) and not stmt.level:
-            names = [stmt.module or ""]
-        else:
-            continue
-        if any(name.split(".")[0] == package for name in names):
-            return True
-    return False
+def _is_under(name: str, prefixes: "Sequence[str]") -> bool:
+    return any(name == p or name.startswith(p + ".") for p in prefixes)
 
 
 def _under_test_tree(path: Path) -> bool:
@@ -289,6 +254,10 @@ class ModuleNode:
     tolerant: bool = False
     # Embedded because the user added the file, not because it is imported.
     extra: bool = False
+    # The program loads this module whenever it runs, or imports it itself.
+    needed: bool = False
+    # Installed package the module belongs to.
+    package: Optional[Package] = None
 
 
 @dataclass
@@ -298,6 +267,8 @@ class DepError:
     name: str
     reason: str
     importer: Optional[str] = None
+    # What to install instead of guessing the package from the module's name.
+    requirement: Optional[str] = None
 
 
 @dataclass
@@ -309,6 +280,12 @@ class Graph:
     skips: "List[tuple[str, str, Optional[str]]]" = field(default_factory=list)
     # ``__init__.py`` files auto-synthesized by the universal-package fixup.
     created_inits: "List[Path]" = field(default_factory=list)
+    # Installed packages whose name and version the program can ask for.
+    packages: "List[Package]" = field(default_factory=list)
+    # Package left out -> packages that support it.
+    left_out: "Dict[str, List[str]]" = field(default_factory=dict)
+    # ``file:line`` of project imports whose module name is not known.
+    unknown_imports: "List[str]" = field(default_factory=list)
 
     @property
     def locals(self) -> "List[ModuleNode]":
@@ -368,6 +345,8 @@ class Graph:
                 [name, reason, importer] for name, reason, importer in self.skips
             ],
             "created_inits": [str(p) for p in self.created_inits],
+            "left_out": self.left_out,
+            "unknown_imports": self.unknown_imports,
         }
 
 
@@ -389,11 +368,15 @@ class DependencyGraph:
         self._errors: List[DepError] = []
         self._skips: List[tuple[str, str, Optional[str]]] = []
         self._created_inits: List[Path] = []
-        self._listdir_cache: Dict[Path, List[str]] = {}
-        self._listing_set: Dict[Path, Set[str]] = {}
-        self._dir_stems: Dict[Path, Dict[str, List[str]]] = {}
-        self._stat_cache: Dict[Path, bool] = {}
+        self._files = ModuleFiles()
         self._listed: Dict[str, Path] = {}
+        self._scans: Dict[str, Imports] = {}
+        # Packages the project works with, by normalized name.
+        self._known: Set[str] = set()
+        # (importer, module) -> its package, for optional imports not followed.
+        self._left_out: Dict[Tuple[str, str], Package] = {}
+        self._local_work: List[str] = []
+        self._library_work: List[str] = []
 
     # ------------------------------------------------------------------
     # Public entry
@@ -405,6 +388,7 @@ class DependencyGraph:
         skip_test_trees: bool = True,
         on_progress: "Optional[Callable[[int, int], None]]" = None,
         extra: "Sequence[str | Path]" = (),
+        add_libs: "Sequence[str]" = (),
     ) -> Graph:
         """Walk *entries* and all their transitive imports.
 
@@ -423,6 +407,9 @@ class DependencyGraph:
 
         ``extra`` lists project files to embed even if nothing imports them.
         What they import themselves is optional.
+
+        ``add_libs`` names modules or packages to add although no import leads
+        to them.
 
         Returns a :class:`Graph` whose ``nodes`` (by dotted name), ``errors``
         and ``skips`` describe what was found.
@@ -445,77 +432,16 @@ class DependencyGraph:
 
         if self._sys_dirs is None:
             self._sys_dirs = self._default_sys_dirs()
+        self._files.dirs = self._sys_dirs
+        self._packages = PackageIndex(self._sys_dirs)
+        self._on_progress = on_progress
 
         # Seed with the entry modules (always local).
         for i, ep in enumerate(entry_paths):
             self._adopt_local(ep, entry=i == 0)
 
-        # Worklist: keep walking any pure-Python module (local or not) whose
-        # imports have not yet been scanned.  Expands transitively through
-        # installed pure-Python packages (e.g. flask -> its own deps).
-        scanned: Set[str] = set()
-        _steps = [0]
-
-        def maybe_report() -> None:
-            if on_progress is None:
-                return
-            _steps[0] += 1
-            if _steps[0] % 25 == 0:
-                on_progress(len(scanned), len(self._nodes))
-
-        def process_worklist(worklist: "List[str]") -> None:
-            while worklist:
-                name = worklist.pop()
-                if name in scanned:
-                    continue
-                scanned.add(name)
-                node = self._nodes[name]
-                strict, tolerant = self._scan_imports(node)
-                node.strict_imports = strict
-                node.tolerant_imports = tolerant
-                node_tolerant = node.tolerant
-                # Sorted: the first import that reaches a module decides how it
-                # is treated, so a set's random order gave random results.
-                for child in sorted(strict | tolerant):
-                    known = self._nodes.get(child)
-                    if known is not None:
-                        if known.kind != "local":
-                            if child in tolerant:
-                                known.tolerant = True
-                        elif known.tolerant and child in strict:
-                            # First reached lazily: its imports are not
-                            # optional after all.
-                            known.tolerant = False
-                            scanned.discard(child)
-                            worklist.append(child)
-                        continue
-                    cnode = self._classify(
-                        child, node, tolerant=child in tolerant or node_tolerant
-                    )
-                    if cnode is None:
-                        continue
-                    reason = self._skip_reason(
-                        child,
-                        cnode,
-                        node,
-                        via_tolerant=node_tolerant or child in tolerant,
-                    )
-                    if reason is not None:
-                        self._skips.append((child, reason, node.name))
-                        continue
-                    cnode.tolerant = (
-                        cnode.tolerant or child in tolerant or node_tolerant
-                    )
-                    self._nodes[child] = cnode
-                    if cnode.kind == "local":
-                        worklist.extend(
-                            self._adopt_local_parents(child)
-                        )
-                    if cnode.tree is not None:
-                        worklist.append(child)
-                maybe_report()
-
-        process_worklist([n.name for n in self._nodes.values() if n.tree is not None])
+        self._local_work = [n.name for n in self._nodes.values() if n.tree is not None]
+        self._walk_project()
 
         for path in map(Path, extra):
             name = module_name(path, self._project_dirs)
@@ -527,28 +453,224 @@ class DependencyGraph:
                 continue
             self._nodes[name] = ModuleNode(
                 name=name, kind="local", path=path, tree=tree,
-                tolerant=True, extra=True)
-            process_worklist([name])
+                tolerant=True, extra=True, needed=True)
+            self._local_work.append(name)
+            self._walk_project()
 
         # A parent package is only ever created as a side effect of adopting
-        # one of its children, so it may never enter the worklist above (its
-        # imports are then never scanned).  Register missing ancestors and
-        # keep scanning until nothing new appears -- the final ``animation``
-        # node from ``_adopt_local_parents("animation.util")`` is exactly such
-        # a case and must still contribute ``animation.scenes`` etc.
-        while True:
-            fresh = list(self._adopt_local_parents())
-            fresh = [n for n in fresh if self._nodes[n].tree is not None]
-            if not fresh:
-                break
-            process_worklist(fresh)
+        # one of its children, so its own imports may not be scanned yet.
+        while self._local_work.extend(self._adopt_local_parents()) or self._local_work:
+            self._walk_project()
 
+        self._find_known_packages()
+        for wanted in add_libs:
+            self._include(wanted)
+        self._walk_libraries()
+
+        # What was left out as optional may be there for another reason.  Then
+        # the optional code works too and needs its modules.
+        while True:
+            shipped = {n.package.name for n in self._nodes.values() if n.package}
+            again = {importer for (importer, _), package in self._left_out.items()
+                     if package.name in shipped - self._known}
+            self._known |= shipped
+            if not again:
+                break
+            self._library_work.extend(sorted(again))
+            self._walk_libraries()
+
+        return self._result()
+
+    def _result(self) -> Graph:
+        packages = {n.package.name: n.package for n in self._nodes.values() if n.package}
+        left_out: "Dict[str, Set[str]]" = {}
+        for (importer, _), package in self._left_out.items():
+            source = self._nodes[importer].package
+            if source is not None and package.name not in packages:
+                left_out.setdefault(package.name, set()).add(source.name)
+        for found in self._scans.values():
+            for name in found.metadata:
+                package = self._packages.find(name)
+                if package is not None:
+                    packages[package.name] = package
+        skips = {
+            (name, reason, importer): None for name, reason, importer in self._skips
+            if name not in self._nodes
+        }
         return Graph(
             nodes=self._nodes,
             errors=list(self._errors),
-            skips=list(self._skips),
+            skips=list(skips),
             created_inits=list(self._created_inits),
+            packages=[packages[name] for name in sorted(packages)],
+            left_out={name: sorted(left_out[name]) for name in sorted(left_out)},
+            unknown_imports=[
+                f"{self._nodes[name].path.name}:{line}"
+                for name, found in self._scans.items()
+                if self._nodes[name].kind == "local"
+                for line, package in found.unknown if not self._project_modules(package)
+            ],
         )
+
+    def _walk_project(self) -> None:
+        while self._local_work:
+            self._follow_imports(self._local_work.pop())
+
+    def _walk_libraries(self) -> None:
+        while self._library_work or self._local_work:
+            # A library can import a module of the project.
+            self._walk_project()
+            if self._library_work:
+                self._follow_imports(self._library_work.pop())
+
+    def _scan(self, node: ModuleNode) -> Imports:
+        found = self._scans.get(node.name)
+        if found is None:
+            local = node.kind == "local"
+            tree = node.tree
+            if tree is None and node.path is not None and not node.pure_python:
+                tree = self._source_of_extension(node.path)
+            found = (scan(tree, node.path, node.tolerant, is_main=local, project=local)
+                     if tree is not None else Imports())
+            if tree is None and node.package and "__mypyc" not in node.name:
+                # The imports of a binary are not visible, but it was built for
+                # the packages its own package requires.
+                found.tolerant = self._packages.required_modules(node.package)
+                found.hard = set(found.tolerant)
+            self._scans[node.name] = found
+            if self._on_progress is not None and len(self._scans) % 25 == 0:
+                self._on_progress(len(self._scans), len(self._nodes))
+        return found
+
+    @staticmethod
+    def _source_of_extension(path: Path) -> "Optional[ast.Module]":
+        """``md.py`` next to ``md.cp312-win_amd64.pyd`` compiled from it."""
+        source = path.with_name(path.name.split(".")[0] + ".py")
+        return parse_file(source)[1] if source.is_file() else None
+
+    def _follow_imports(self, name: str) -> None:
+        node = self._nodes[name]
+        found = self._scan(node)
+        node.strict_imports, node.tolerant_imports = found.strict, found.tolerant
+        # Sorted: the first import that reaches a module decides how it is
+        # treated, so a set's random order gave random results.
+        for child in sorted(found.strict | found.tolerant):
+            optional = node.tolerant or child in found.tolerant
+            needed = node.kind == "local" or (node.needed and child in found.hard)
+            self._follow(child, node, optional, needed)
+        if node.package is not None:
+            for sibling in self._loaded_with(node.package):
+                self._follow(sibling, node, True, node.needed)
+            for _, package in found.unknown:
+                # Libraries that compute module names mean their own modules:
+                # codecs, dialects, backends.
+                folder = node.path.parent
+                if package:
+                    folder = node.package.site.joinpath(*package.split("."))
+                if folder != node.package.site:
+                    for sibling in node.package.modules_below(folder):
+                        self._follow(sibling, node, True, False)
+        elif node.kind == "local":
+            for _, package in found.unknown:
+                for sibling in self._project_modules(package):
+                    self._follow(sibling, node, True, True)
+
+    def _project_modules(self, package: str) -> "List[str]":
+        """The modules in the folder of a project package."""
+        for root in self._project_dirs if package else ():
+            folder = root.joinpath(*package.split("."))
+            if folder.is_dir():
+                return sorted(
+                    f"{package}.{f.stem}" for f in folder.glob("*.py")
+                    if f.stem.isidentifier() and f.stem != "__init__")
+        return []
+
+    def _loaded_with(self, package: Package) -> "List[str]":
+        """Modules of *package* that are loaded without an import statement."""
+        return package.root_extensions + package.own_plugins
+
+    def _follow(self, name: str, importer: ModuleNode, optional: bool,
+                needed: bool) -> None:
+        """*importer* imports *name*: add the module or note why not."""
+        node = self._nodes.get(name)
+        if node is None:
+            node = self._classify(name, importer, tolerant=optional)
+            if node is None:
+                # A library that cannot load without it would only fail when the
+                # finished program runs.  Of mypyc's helper modules the sources
+                # are used instead.
+                if (optional and needed and importer.kind != "local"
+                        and name in self._files.other_python
+                        and "__mypyc" not in name
+                        and all(e.name != name for e in self._errors)):
+                    self._report_unresolved(name, importer)
+                return
+            if node.kind != "local":
+                node.package = self._packages.owner(node.path)
+            reason = self._skip_reason(name, node, importer, needed)
+            if reason is not None:
+                self._skips.append((name, reason, importer.name))
+                return
+            node.tolerant = optional
+            node.needed = needed
+            self._nodes[name] = node
+            if node.kind == "local":
+                node.needed = True
+                self._local_work.append(name)
+                self._local_work.extend(self._adopt_local_parents(name))
+            else:
+                self._library_work.append(name)
+                if "." in name:
+                    # Importing a.b runs a/__init__ first.
+                    self._follow(name.rpartition(".")[0], importer, True, needed)
+            return
+        if node.kind == "local":
+            if node.tolerant and not optional:
+                # First reached lazily: its imports are not optional after all.
+                node.tolerant = False
+                self._scans.pop(name, None)
+                self._local_work.append(name)
+        elif needed and not node.needed:
+            node.needed = True
+            self._library_work.append(name)
+            if "." in name:
+                self._follow(name.rpartition(".")[0], importer, True, True)
+
+    def _find_known_packages(self) -> None:
+        """Packages the project imports, lists as requirements or names in a
+        string (``engine="openpyxl"``), with all that they require."""
+        known: "Set[str]" = set()
+        self._direct: "Set[str]" = set()
+        for node in self._nodes.values():
+            if node.package is not None:
+                self._direct.add(node.package.name)
+        for name, found in self._scans.items():
+            if self._nodes[name].kind == "local":
+                for text in found.strings:
+                    package = text.isidentifier() and self._packages.providing(text)
+                    if package:
+                        known.add(package.name)
+        known |= self._direct | project_requirements(self._project_dirs)
+        for name in list(known):
+            package = self._packages.find(name)
+            if package is not None:
+                known |= self._packages.needs(package)
+        self._known = known
+
+    def _include(self, wanted: str) -> None:
+        package = self._packages.find(wanted)
+        names = [wanted]
+        if package is not None:
+            self._known |= {package.name} | self._packages.needs(package)
+            names = sorted(package.top_modules)
+        root = next(iter(self._nodes.values()))
+        found = False
+        for name in names:
+            self._follow(name, root, True, True)
+            found = found or name in self._nodes
+        if not found:
+            self._errors.append(DepError(
+                wanted, "requested with --include, but not installed"))
 
     def _is_package_attr(self, name: str, importer: ModuleNode) -> bool:
         """``from . import ZipFile`` names a class of the package, not a
@@ -582,7 +704,7 @@ class DependencyGraph:
         name: str,
         node: ModuleNode,
         importer: ModuleNode,
-        via_tolerant: bool = False,
+        needed: bool = False,
     ) -> "Optional[str]":
         """Return a human-readable reason when *node* should be pruned, else
         None.  Local project modules are never pruned."""
@@ -593,22 +715,48 @@ class DependencyGraph:
         reason = _default_skip(name, node.path)
         if reason is not None:
             return reason
-        # What the project itself imports in a function is there to be used.
-        if via_tolerant and importer.kind != "local":
-            for prefix in _TOLERANT_ANTI_BLOAT:
-                if name == prefix or name.startswith(prefix + "."):
-                    return f"lazy/optional anti-bloat (needed only when used)"
-        top = name.split(".")[0]
-        if importer.kind != "local" and importer.name.split(".")[0] != top:
-            if top in _DEV_TOOLS and not _imports_at_top(importer, top):
-                return "development tool, optional for the library"
-            if top in _TOOLKIT_BRIDGES.get(importer.name, ()):
-                return "GUI toolkit the program does not import"
+        by_project = importer.kind == "local"
+        if needed and not by_project:
+            return None
         if self._skip_test_trees and node.path is not None and _under_test_tree(
             node.path
         ):
             return "test/tests tree"
-        return None
+        if by_project:
+            return None
+        package, source = node.package, importer.package
+        tool = _is_under(name, _DEV_TOOLS) and not _is_under(importer.name, _DEV_TOOLS)
+        # pygame and pygame-ce install into one folder.
+        if (package is None or package is source
+                or name.split(".")[0] == importer.name.split(".")[0]):
+            return "development tool, optional for the library" if tool else None
+        if source is None:
+            if not self._in_library(importer) and not tool:
+                return None  # it does not say what it requires
+        elif package.name in self._packages.needs(source):
+            return None
+        elif source.name in self._direct and self._is_small_extra(source, package):
+            return None
+        if package.name in self._known and (not tool or package.name in self._direct):
+            return None
+        self._left_out[importer.name, name] = package
+        return f"optional for {source.name if source else importer.name}"
+
+    def _in_library(self, node: ModuleNode) -> bool:
+        """Is *node* part of the standard library?"""
+        if node.path is None:
+            return True
+        for folder in self._sys_dirs or ():
+            if self._files.is_file(folder / "os.py") and folder in node.path.parents:
+                return "site-packages" not in node.path.relative_to(folder).parts
+        return node.path.parent.name == "DLLs"
+
+    def _is_small_extra(self, source: Package, package: Package) -> bool:
+        if package.name not in source.offered_extras:
+            return False
+        names = {package.name} | self._packages.needs(package)
+        found = [p for p in map(self._packages.find, names - self._known) if p]
+        return sum(p.size for p in found) <= _SMALL_EXTRA
 
     # ------------------------------------------------------------------
     # Walking internals
@@ -623,76 +771,10 @@ class DependencyGraph:
             kind="local",
             path=path,
             pure_python=path.suffix in (".py",),
+            needed=True,
         )
         _, res.tree = parse_file(path)
         self._nodes[name] = res
-
-    def _scan_imports(self, node: ModuleNode) -> "tuple[Set[str], Set[str]]":
-        """Return ``(strict, tolerant)`` sets of imported dotted names.
-
-        ``strict`` holds imports that appear at the true top level of a
-        module (``node.tree.body``) when that module was itself reached via a
-        hard import; ``tolerant`` holds everything else -- imports nested in
-        ``if``/``try``/function bodies, and all imports of nodes that were
-        only reached lazily.  Many libraries (pythonnet's ``clr_loader``,
-        pywebview, ``cffi``) import platform/optional dependencies lazily or
-        guarded; a faithful runtime must ship what is resolvable, and
-        unresolvable lazy imports (environment / platform specific) must not
-        fail the build.
-        """
-        if node.tree is None:
-            return set(), set()
-        strict: Set[str] = set()
-        tolerant: Set[str] = set()
-
-        def handle(stmt: ast.stmt, top: bool) -> None:
-            target = strict if top else tolerant
-            if isinstance(stmt, ast.Import):
-                for alias in stmt.names:
-                    if alias.name:
-                        target.add(alias.name)
-            elif isinstance(stmt, ast.ImportFrom):
-                level = stmt.level or 0
-                if stmt.module:
-                    real = (
-                        resolve_relative(stmt.module, level, node.path)
-                        if level
-                        else stmt.module
-                    )
-                    if real:
-                        target.add(real)
-                    if real:
-                        # ``from json import scanner`` may mean member access on
-                        # the package OR its submodule; a submodule only ever
-                        # imported this way (json/scanner) must still ship.
-                        # Same for relative form ``from .scenes import intro``:
-                        # ``intro`` may be an attribute exported by the package
-                        # __init__ or a submodule (scenes/intro.py), which still
-                        # has to be embedded.  Candidate names are kept
-                        # tolerant: plain attributes (``from os import path``,
-                        # ``from .util import show_text``) resolve to a skipped
-                        # non-existent file instead of a hard error.
-                        for alias in stmt.names:
-                            if alias.name and alias.name != "*":
-                                tolerant.add(f"{real}.{alias.name}")
-                elif level > 0:
-                    # ``from . import model`` has no ``module``; each imported
-                    # name is a sibling submodule of the parent package.
-                    base = resolve_relative("", level, node.path)
-                    if base:
-                        for alias in stmt.names:
-                            target.add(f"{base}.{alias.name}")
-
-        top_ids = {id(s) for s in node.tree.body}
-        for stmt in node.tree.body:
-            if isinstance(stmt, (ast.Import, ast.ImportFrom)):
-                handle(stmt, not node.tolerant)
-        for stmt in ast.walk(node.tree):
-            if id(stmt) in top_ids:
-                continue
-            if isinstance(stmt, (ast.Import, ast.ImportFrom)):
-                handle(stmt, False)
-        return strict, tolerant
 
     def _adopt_local_parents(self, name: "str | None" = None) -> "List[str]":
         """Register the parent packages of every local module.
@@ -729,6 +811,7 @@ class DependencyGraph:
                 self._nodes[prefix] = self._mk(
                     prefix, "local", parent_path, pure=True, tree=parent_tree
                 )
+                self._nodes[prefix].needed = True
                 added.append(prefix)
         return added
 
@@ -748,21 +831,21 @@ class DependencyGraph:
             return self._mk(name, "local", self._listed[name], pure=True)
 
         # 2) C-extension (``.pyd``/``.so``) in stdlib / site-packages.
-        ext = self._find_extension(name)
+        ext = self._files.extension(name)
         if ext is not None:
-            return self._mk(name, self._sys_kind(name), ext, pure=False)
+            return self._mk(name, "stdlib", ext, pure=False)
 
         # 3) Pure-Python module or package in stdlib / site-packages.
-        src = self._find_source(name)
+        src = self._files.source(name)
         if src is not None:
-            return self._mk(name, self._sys_kind(name), src, pure=True)
-        pkg = self._find_package(name)
+            return self._mk(name, "stdlib", src, pure=True)
+        pkg = self._files.package(name)
         if pkg is not None:
             init = pkg / "__init__.py"
             res = self._mk(
                 name,
-                self._sys_kind(name),
-                init if self._is_file(init) else None,
+                "stdlib",
+                init if self._files.is_file(init) else None,
                 pure=True,
             )
             res.pkg_dir = pkg
@@ -787,13 +870,7 @@ class DependencyGraph:
             return None
         if importer is not None and self._is_package_attr(name, importer):
             return None
-        self._errors.append(
-            DepError(
-                name=name,
-                reason=self._describe_unresolved(name),
-                importer=str(importer.path) if importer and importer.path else None,
-            )
-        )
+        self._report_unresolved(name, importer)
         return None
 
     def _mk(
@@ -850,40 +927,24 @@ class DependencyGraph:
         ``.py`` files in it).  Asset/static folders are never promoted."""
         parts = name.split(".")
         base = root.joinpath(*parts)
-        if self._is_dir(base) and self._dir_looks_like_package(base):
+        if self._files.is_dir(base) and self._dir_looks_like_package(base):
             has_module = True
-        elif self._is_file(base.with_suffix(".py")):
+        elif self._files.is_file(base.with_suffix(".py")):
             has_module = True
         else:
             return False
         for i in range(1, len(parts) + 1):
             pkg_dir = root.joinpath(*parts[:i])
-            if not self._is_dir(pkg_dir):
+            if not self._files.is_dir(pkg_dir):
                 break
             init = pkg_dir / "__init__.py"
-            if not self._is_file(init):
+            if not self._files.is_file(init):
                 init.write_text("", encoding="utf-8")
                 # The stat cache already answered False for this path; correct
                 # it so later ``_is_file`` calls see the created file.
-                self._stat_cache[init] = True
+                self._files.created(init)
                 self._created_inits.append(init)
         return True
-
-    def _listdir(self, d: Path) -> List[str]:
-        """Memoized ``os.listdir`` for one directory.
-
-        ``_find_extension`` asks for the same sys-dir subtrees across hundreds
-        of module names in a single build; caching them avoids reissuing the
-        same syscalls (the pattern already used in ``libs`` for ship planning).
-        Errors are not cached -- a transient ``OSError`` stays transient.
-        """
-        try:
-            return self._listdir_cache[d]
-        except KeyError:
-            pass
-        entries = os.listdir(d)
-        self._listdir_cache[d] = entries
-        return entries
 
     def _dir_looks_like_package(self, path: Path) -> bool:
         """True when *path* is a directory that clearly holds Python source but
@@ -891,138 +952,25 @@ class DependencyGraph:
 
         Look for ``.py`` files one level deep so an asset/static folder with a
         stray module is not promoted to a package."""
-        if not self._is_dir(path):
+        if not self._files.is_dir(path):
             return False
         for child in path.iterdir():
-            if self._is_file(child) and child.suffix == ".py":
+            if self._files.is_file(child) and child.suffix == ".py":
                 return True
         return False
 
-    def _is_file(self, path: Path) -> bool:
-        """Memoized ``is_file``.
-
-        The same candidate paths are stat()ed repeatedly while classifying a
-        graph (a package root is probed as ``pkg/__init__.py`` by *every*
-        resolution helper).  On a slow filesystem (cold AV cache, redirected
-        folders) these statistics dominate the walk, so the answer per path is
-        remembered for the lifetime of one build -- files do not change in the
-        middle of a walk except the ``__init__.py`` files this graph itself
-        creates, which update the cache explicitly."""
-        try:
-            return self._stat_cache[path]
-        except KeyError:
-            pass
-        ok = path.is_file()
-        self._stat_cache[path] = ok
-        return ok
-
-    def _is_dir(self, path: Path) -> bool:
-        try:
-            return self._stat_cache[path]
-        except KeyError:
-            pass
-        ok = path.is_dir()
-        self._stat_cache[path] = ok
-        return ok
-
-    def _ls_set(self, d: Path) -> Set[str]:
-        """Set form of the memoized listing for O(1) exact-name lookup."""
-        try:
-            return self._listing_set[d]
-        except KeyError:
-            pass
-        s = set(self._listdir(d))
-        self._listing_set[d] = s
-        return s
-
-    def _stems(self, d: Path) -> "Dict[str, List[str]]":
-        """Per-directory index: module-name stem -> matching listing entries.
-
-        ``_find_extension`` matches tagged extension names such as
-        ``color.cp312-win_amd64.pyd`` by the stem that precedes the first dot.
-        Building this index once per directory turns the per-query full-listing
-        scan (hundreds of entries times hundreds of module names) into a
-        constant-time lookup against the handful of entries that share the
-        queried stem."""
-        try:
-            return self._dir_stems[d]
-        except KeyError:
-            pass
-        idx: "Dict[str, List[str]]" = {}
-        for e in self._listdir(d):
-            idx.setdefault(e.split(".", 1)[0], []).append(e)
-        self._dir_stems[d] = idx
-        return idx
-
-    def _find_extension(self, name: str) -> Optional[Path]:
-        # Match against *actual* directory listings (== on-disk case), never
-        # via ``Path.glob`` / ``is_file`` which are case-insensitive on
-        # Windows: ``pygame.Color`` (a class attribute) would otherwise
-        # resolve to the ``color.cp312-win_amd64.pyd`` sibling of the real
-        # ``pygame.color`` module, shipping a duplicate extension under the
-        # wrong name.
-        parts = name.split(".")
-        leaf = parts[-1]
-        rel_dir = "/".join(parts[:-1])
-        for base in self._sys_dirs or []:
-            d = base / rel_dir if rel_dir else base
-            try:
-                self._listdir(d)
-            except OSError:
-                continue
-            entry_set = self._ls_set(d)
-            stem_idx = self._stems(d)
-            for suf in self._platform_ext():
-                if (leaf + suf) in entry_set:
-                    return d / (leaf + suf)
-                for e in stem_idx.get(leaf, ()):
-                    if e.endswith(suf):
-                        return d / e
-                # extension package root, e.g. numpy/__init__.pyd (or
-                # numpy/__init__.cp312-win_amd64.pyd).
-                pkg = base / (name.replace(".", "/"))
-                if self._is_dir(pkg):
-                    try:
-                        self._listdir(pkg)
-                    except OSError:
-                        continue
-                    pkg_set = self._ls_set(pkg)
-                    pkg_stem_idx = self._stems(pkg)
-                    for psuf in self._platform_ext():
-                        if ("__init__" + psuf) in pkg_set:
-                            return pkg / ("__init__" + psuf)
-                        for e in pkg_stem_idx.get("__init__", ()):
-                            if e.endswith(psuf):
-                                return pkg / e
-        return None
-
-    def _find_source(self, name: str) -> Optional[Path]:
-        for base in self._sys_dirs or []:
-            p = base / (name.replace(".", "/") + ".py")
-            # Windows ignores case here, ``import`` does not.
-            if self._is_file(p) and p.name in self._ls_set(p.parent):
-                return p
-        return None
-
-    def _find_package(self, name: str) -> Optional[Path]:
-        for base in self._sys_dirs or []:
-            pkg = base / name.replace(".", "/")
-            if self._is_file(pkg / "__init__.py") and pkg.name in self._ls_set(pkg.parent):
-                return pkg
-        return None
-
-    def _platform_ext(self) -> "tuple[str, ...]":
-        return _EXT_SUFFIXES if sys.platform == "win32" else (".so", ".dylib")
-
-    def _sys_kind(self, name: str) -> str:
-        # Conservative: everything under the resolved sys dirs we treat as
-        # "stdlib" unless proven third-party.  We keep it simple and exact --
-        # both are shipped the same way in embed mode, so the label is
-        # informational only.
-        return "stdlib"
-
-    def _describe_unresolved(self, name: str) -> str:
-        return f"module not found on disk: {name}"
+    def _report_unresolved(self, name: str, importer: "Optional[ModuleNode]") -> None:
+        reason, requirement = f"module not found on disk: {name}", None
+        other = self._files.other_python.get(name)
+        if other is not None:
+            reason = (f"{other} is for another Python, not for "
+                      f"{sys.version_info[0]}.{sys.version_info[1]}")
+            package = self._packages.owner(other)
+            if package is not None:
+                requirement = f"{package.name}=={package.version}"
+        self._errors.append(DepError(
+            name, reason, str(importer.path) if importer and importer.path else None,
+            requirement))
 
     def _default_sys_dirs(self) -> List[Path]:
         dirs: List[Path] = []
@@ -1088,6 +1036,6 @@ class DependencyGraph:
         # build projects whose dependencies live outside its own _libs.
         for entry in os.environ.get("PYTHONPATH", "").split(os.pathsep):
             d = Path(entry)
-            if d and d.is_dir() and d not in dirs:
+            if entry and d.is_dir() and d not in dirs:
                 dirs.append(d)
         return [d for d in dirs if d.is_dir()]

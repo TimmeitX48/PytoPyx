@@ -17,10 +17,10 @@ Cython declarations. You can review and adjust the generated code before compili
 
 **[Download PytoPyx for Windows x64](https://github.com/TimmeitX48/PytoPyx/releases/latest)**
 
-- `pytopyx-gui-<version>-win64.zip`: the desktop app.
-- `pytopyx-<version>-win64.zip`: the command-line tool.
+Unpack `pytopyx-<version>-win64.zip`. It contains two programs:
 
-Unpack the archive and run `pytopyx-gui.exe` or `pytopyx.exe`.
+- `pytopyx-gui.exe`: the desktop app;
+- `pytopyx.exe`: the command-line tool.
 
 With Python 3.9 or newer you can install the command-line tool from [PyPI](https://pypi.org/project/pytopyx/):
 
@@ -98,7 +98,7 @@ python -m pytopyx [SUBCOMMAND] [POSITIONAL ARGS] [FLAGS]
 ```
 
 - The **default (no subcommand)** is the *translator* (`python -m pytopyx in.py out.pyx`).
-- The subcommands are `build`, `embed`, `compilers`, `install`, `libs`, and `clean-temp`.
+- The subcommands are `build`, `embed`, `compilers`, `install`, `libs`, `gui`, and `clean-temp`.
 
 You can also run the legacy root wrapper `python translator.py ...` with the
 same translator arguments.
@@ -129,6 +129,7 @@ same translator arguments.
 | `compilers` | list the C compilers that were found |
 | `install`     | download PyPI libraries into the shared libs root for builds    |
 | `libs`        | list / remove / upgrade installed libraries                    |
+| `gui`         | open the window (only in the Windows download)                  |
 | `clean-temp`  | remove temp dirs left by interrupted builds                     |
 
 Environment variables that influence behaviour are listed beside the flags
@@ -281,6 +282,7 @@ python -m pytopyx embed demo/json-viewer/run.py -o dist \
 | `--windowed` | link as a Windows **GUI** executable: no console window (PE subsystem 2 - WINDOWS) |
 | `--console` | link as a **console** executable (default; PE subsystem 3 - CONSOLE); the counterpart of `--windowed` |
 | `--skip-libs PKG` | module-name prefix to **never** ship or expand during auto-collection (e.g. `--skip-libs tornado --skip-libs gevent`). Prunes optional toolkits the app never uses; a hard top-level import of a skipped module is an auto-collection error. **Repeatable** |
+| `--include PKG` | module or package to add although no import leads to it: a plugin, a module imported by a computed name, an optional part of a library. **Repeatable** |
 | `--pack-assets` | pack every `--data` directory into `dist\_resources\<stem>\<stem>.pak` (GPAK v4: ChaCha20-Poly1305 + zstd) and ship the reader DLLs under a hidden `_resources\vpk\`. Unpacked `--data` copies are never written. The embedded `_pytopyx_assets` module also patches pygame loaders (image/font/mixer) so game asset paths read straight out of the paks in-process, and makes `open`, `os.stat`, `os.listdir` and `os.path.isfile/isdir/exists` see the packed files. C libraries that open files themselves, `os.scandir`, `os.walk` and `glob` do not see them |
 | `--assets-mode serve\|extract\|none` | how the generated `_pytopyx_assets` module exposes the paks: `serve` = loopback HTTP server over `assetsrv.dll` (default); `extract` = materialize into a per-run temp dir via `unvpk.dll` and return a `file://` URI; `none` = disable paking entirely. The in-process pygame shim works in any mode |
 | `--vpk-key KEY` | GPAK v4 encryption key (also: `PYTOPYX_VPK_KEY` env). Optional with `--pack-assets` — a fresh 256-bit key is auto-generated otherwise. The key ends up inside the program and can be extracted from it. **Use a fixed key for reproducible, relockable builds** |
@@ -431,10 +433,20 @@ Nuitka's anti-bloat behaviour:
   `cocoa`, `android`) are skipped.
 * **Test trees** — any stdlib/site-packages module under a `test*` directory is
   dropped (`unittest`'s `test.support`, `gevent.testing`, …).
-* **Lazy anti-bloat** — heavy optional stacks that are only ever imported
-  lazily (bottle → `gevent`/Jinja2, pywebview → `tornado`, cffi → its
-  `setuptools` compile shims, `pydoc`/`doctest` machinery) are pruned. A *hard*
-  top-level `import` of the same name still wins and ships the module.
+* **Optional packages** — a library often supports packages it does not need
+  (Pillow → IPython and Qt, pydantic → Cython). An installed package is shipped
+  if your program imports it, lists it in `requirements.txt` or
+  `pyproject.toml` or names it in a string (`BeautifulSoup(x, "lxml")`), if the
+  library requires it (`Requires-Dist`), if the library cannot load without it,
+  or if it is a small extra of a library you import. The rest is left out and
+  listed in the output; `--include PKG` adds it.
+* **Development tools** — `pydoc`, `doctest`, `setuptools` and the like, unless
+  something cannot load without them.
+
+Imports by a constant name (`import_module("plugin")`) are followed. For a
+computed name the build prints a warning with the line; add such modules with
+`--include`. The names, versions and licenses of the shipped packages are kept,
+so `importlib.metadata.version()` works.
 
 Every skipped import is listed with its reason in the build's diagnostics
 (console, or a log file when `--log PATH` is given).
@@ -605,7 +617,8 @@ Russian or English, switched at the bottom of the window.
 
 ```text
 python gui/entry.py            # from sources
-dist-gui\pytopyx-gui.exe      # packaged
+dist\pytopyx\pytopyx-gui.exe   # packaged
+pytopyx gui [app.py]           # the same from a terminal
 ```
 
 The window itself is a Rust extension (`gui\native`, WebView2 through `wry`)
@@ -620,7 +633,7 @@ Node.js, Rust and a C compiler):
 1. `npm run build`: the page, `gui\native\frontend` → `gui\native\static`;
 2. `cargo build --release` in `gui\native`;
 3. copy `appkit.dll` → `tooling\appkit.pyd`;
-4. `python gui\build_gui.py`: the packaged `dist-gui\pytopyx-gui.exe`.
+4. `python exe\build.py`: `dist\pytopyx` with `pytopyx.exe` and `pytopyx-gui.exe`.
 
 Flags: `-SkipFrontend`, `-SkipRust` (reuse `appkit.pyd`), `-SkipPython` (stop
 after `appkit.pyd`), `-Smoke` (also open the real window in a test).
@@ -693,12 +706,11 @@ than via `__file__`.
 ### Kivy
 
 ```bash
-python -m pytopyx embed main.py --exe-name MyGame --windowed --data data ^
-    --skip-libs pygame --skip-libs IPython --skip-libs PySide6
+python -m pytopyx embed main.py --exe-name MyGame --windowed --data data
 ```
 
-Kivy tries many optional libraries, and all those installed are shipped. Build
-from a virtual environment with only your dependencies, or use `--skip-libs`.
+Kivy tries many optional libraries. Those your program does not use are left out;
+add the ones it needs with `--include` (`--include pillow`).
 
 ---
 
@@ -887,12 +899,11 @@ PytoPyx/
 │   ├── samples/           # example .py inputs for end-to-end tests
 │   ├── integration/test_cython_compile.py   # real `cython -3` compile checks
 │   └── integration/test_embed.py            # real exe build (embed) checks
-├── cli/                     # self-build of the CLI
+├── exe/                     # PytoPyx built with itself
 │   ├── entry.py             # pytopyx.exe entry point
-│   └── build_cli.py         # embed-build of dist-ptp\pytopyx.exe
+│   └── build.py             # dist\pytopyx: both programs in one folder
 ├── gui/                     # desktop GUI (self-hosting)
 │   ├── entry.py             # pytopyx-gui.exe entry point
-│   ├── build_gui.py         # embed-build of dist-gui\pytopyx-gui.exe
 │   ├── pytopyx_gui/         # the app + bridge to the native window (appkit.pyd)
 │   └── native/              # the window: Rust sources, Svelte page
 ├── tooling/                 # native tools (vpk/unvpk/assetsrv), Inno Setup

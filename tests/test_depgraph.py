@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sys
+from importlib.machinery import EXTENSION_SUFFIXES
 from pathlib import Path
 
 import pytest
@@ -18,6 +19,19 @@ def _write(root: Path, files: dict) -> Path:
         else:
             p.write_text(data, encoding="utf-8")
     return root
+
+
+def _install(site: Path, name: str, files: list, requires=(), entry_points="") -> Path:
+    """Write the ``dist-info`` pip would leave for a package with *files*."""
+    info = site / f"{name}-1.0.dist-info"
+    lines = ["Metadata-Version: 2.1", f"Name: {name}", "Version: 1.0"]
+    lines += [f"Requires-Dist: {r}" for r in requires]
+    _write(info, {
+        "METADATA": "\n".join(lines) + "\n",
+        "RECORD": "".join(f"{f},,100\n" for f in files),
+        "entry_points.txt": entry_points,
+    })
+    return info
 
 
 def _collect(root: Path, entry: str, sys_dirs=None, project_dirs=None, **kw):
@@ -229,14 +243,14 @@ def test_top_level_unresolvable_import_of_lazy_module_is_skipped(tmp_path):
 def test_abi_tagged_c_extension_found(tmp_path):
     site = tmp_path / "site"
     site.mkdir(parents=True, exist_ok=True)
-    (site / "_native.cp312-win_amd64.pyd").write_bytes(b"MZ")
+    (site / f"_native{EXTENSION_SUFFIXES[0]}").write_bytes(b"MZ")
     _write(tmp_path, {"app.py": "import _native\n"})
     g = _collect(tmp_path, "app.py", sys_dirs=[site])
     ext = g.nodes.get("_native")
     assert ext is not None
     assert ext.kind != "local"
     assert not ext.pure_python
-    assert ext.path.name == "_native.cp312-win_amd64.pyd"
+    assert ext.path.name == "_native" + EXTENSION_SUFFIXES[0]
 
 
 # ------------------------------------------------------------------
@@ -352,6 +366,9 @@ class TestSkips:
             "PySide6/QtCore.py": "",
             "widgets.py": "from IPython.display import display\n",
         })
+        _install(site, "pillow", ["PIL/__init__.py"])
+        _install(site, "ipython", ["IPython/__init__.py"])
+        _install(site, "pyside6", ["PySide6/__init__.py"])
         _write(tmp_path, {
             "a.py": "from PIL import Image\n",
             "b.py": "from PIL import Image\nfrom PySide6 import QtCore\n",
@@ -367,18 +384,21 @@ class TestSkips:
         assert tops("b.py") == {"b", "PIL", "PySide6"}
         assert {"IPython", "jedi"} <= tops("c.py")
 
-    def test_tolerant_anti_bloat_skips_lazy_heavy(self, tmp_path):
+    def test_undeclared_lazy_import_is_left_out(self, tmp_path):
         site = tmp_path / "site"
         _write(site, {
             "bottle/__init__.py": "def serve():\n    import gevent\n",
             "gevent/__init__.py": "",
         })
+        _install(site, "bottle", ["bottle/__init__.py"])
+        _install(site, "gevent", ["gevent/__init__.py"])
         _write(tmp_path, {"app.py": "import bottle\n"})
         g = _collect(tmp_path, "app.py", sys_dirs=[site])
         assert "gevent" not in g.nodes
         assert any(
-            n == "gevent" and "anti-bloat" in r for n, r, _ in g.skips
+            n == "gevent" and r == "optional for bottle" for n, r, _ in g.skips
         )
+        assert g.left_out == {"gevent": ["bottle"]}
 
     def test_hard_import_of_anti_bloat_still_ships(self, tmp_path):
         site = tmp_path / "site"

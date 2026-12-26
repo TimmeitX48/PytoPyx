@@ -386,3 +386,21 @@ def _is_strippable_data_path(path: Path, pkg_dir: Path) -> bool:
     rel = path.relative_to(pkg_dir)
     first = rel.parts[0].lower() if rel.parts else ""
     return first in _STRIPPABLE_DATA_DIRS
+
+
+def _copy_package_info(libs_dir: Path, packages: "list[tuple[Path, str]]") -> None:
+    """Ship what ``importlib.metadata`` reads, and the licenses.  ``RECORD`` and
+    ``direct_url.json`` describe the build machine and stay behind."""
+    for info, entry_points in packages:
+        dest = libs_dir / info.name
+        dest.mkdir(parents=True, exist_ok=True)
+        for f in info.iterdir():
+            name = f.name.lower()
+            if name in ("metadata", "top_level.txt") or name.startswith(
+                    ("license", "licence", "copying", "notice")):
+                if f.is_dir():
+                    shutil.copytree(f, dest / f.name, dirs_exist_ok=True)
+                else:
+                    shutil.copy2(f, dest / f.name)
+        if entry_points:
+            (dest / "entry_points.txt").write_text(entry_points, encoding="utf-8")

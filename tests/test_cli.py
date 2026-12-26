@@ -473,3 +473,17 @@ def test_cli_clean_temp_force(tmp_path, monkeypatch, capsys):
 
 
 
+
+
+def test_gui_command(tmp_path, monkeypatch, capsys):
+    from pytopyx import cli
+
+    started = []
+    monkeypatch.setattr(cli.sys, "executable", str(tmp_path / "pytopyx.exe"))
+    monkeypatch.setattr(cli.subprocess, "Popen", started.append)
+    assert cli.main(["gui"]) == 1
+    assert "releases" in capsys.readouterr().err
+    window = tmp_path / "pytopyx-gui.exe"
+    window.write_bytes(b"")
+    assert cli.main(["gui", str(tmp_path / "app.py")]) == 0
+    assert started == [[str(window.resolve()), str((tmp_path / "app.py").resolve())]]

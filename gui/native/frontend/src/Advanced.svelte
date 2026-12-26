@@ -18,6 +18,7 @@
     {#if !$cfg.system_python}
       <Check key="full_python" label={$t("full_python")} />
     {/if}
+    <Field key="add_libs" list label={$t("add_libs")} placeholder="openpyxl, lxml" />
     <Field key="skip_libs" list label={$t("skip_libs")} placeholder="tkinter, matplotlib" />
     <div class="field">
       <span class="label">{$t("sources")}</span>

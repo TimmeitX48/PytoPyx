@@ -34,6 +34,7 @@ class BuildSettings:
     auto: bool = True
     autodownload: bool = False
     data: "list[str]" = field(default_factory=list)
+    add_libs: "list[str]" = field(default_factory=list)
     skip_libs: "list[str]" = field(default_factory=list)
     jobs: "int | None" = None
     prefer: str = "gcc"
@@ -127,6 +128,7 @@ class BuildSettings:
             "data": list(self.data),
             "exe_name": self.exe_name,
             "windowed": self.windowed,
+            "add_libs": list(self.add_libs),
             "skip_libs": list(self.skip_libs),
             "pack_assets": self.pack_assets,
             "assets_mode": self.assets_mode,

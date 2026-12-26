@@ -60,6 +60,17 @@ def test_known_locations_discovers_installed_python(tmp_path, monkeypatch):
     assert sp in result
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows only")
+def test_packages_of_the_same_python_come_first(tmp_path, monkeypatch):
+    own = _make_sp(tmp_path / f"Python{sys.version_info[0]}{sys.version_info[1]}")
+    for name in ("Python27", "Python399"):
+        _make_sp(tmp_path / name)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setenv("ProgramFiles", "C:/no-such-programs")
+    found = depgraph._known_locations()
+    assert found[0] == own and len(found) >= 3
+
+
 def test_launcher_site_none_on_nonzero_exit(monkeypatch):
     monkeypatch.setattr(depgraph, "subprocess", _FakeSubprocess(returncode=1))
     assert depgraph._py_launcher_site() is None

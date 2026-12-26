@@ -17,10 +17,10 @@ PytoPyx анализирует синтаксическое дерево Python 
 
 **[Скачать PytoPyx для Windows x64](https://github.com/TimmeitX48/PytoPyx/releases/latest)**
 
-- `pytopyx-gui-<версия>-win64.zip`: программа с окном.
-- `pytopyx-<версия>-win64.zip`: программа для командной строки.
+Распакуйте `pytopyx-<версия>-win64.zip`. В нём две программы:
 
-Распакуйте архив и запустите `pytopyx-gui.exe` или `pytopyx.exe`.
+- `pytopyx-gui.exe`: программа с окном;
+- `pytopyx.exe`: программа для командной строки.
 
 Если есть Python 3.9 или новее, программу для командной строки можно установить из [PyPI](https://pypi.org/project/pytopyx/):
 
@@ -100,7 +100,7 @@ python -m pytopyx [ПОДКОМАНДА] [ПОЗИЦИОННЫЕ АРГУМЕН�
 
 - **По умолчанию (без подкоманды)** — это *переводчик*
   (`python -m pytopyx in.py out.pyx`).
-- Подкоманды: `build`, `embed`, `compilers`, `install`, `libs`, `clean-temp`.
+- Подкоманды: `build`, `embed`, `compilers`, `install`, `libs`, `gui`, `clean-temp`.
 
 Также можно запускать старую корневую обёртку `python translator.py ...` с теми
 же аргументами переводчика.
@@ -131,6 +131,7 @@ python -m pytopyx [ПОДКОМАНДА] [ПОЗИЦИОННЫЕ АРГУМЕН�
 | `compilers` | показать найденные компиляторы C                           |
 | `install`  | скачать библиотеки PyPI в общий корень библиотек для сборок  |
 | `libs`     | список / удаление / обновление установленных библиотек       |
+| `gui` | открыть окно (только в архиве для Windows) |
 | `clean-temp` | удалить временные каталоги, оставшиеся от прерванных сборок |
 
 Переменные окружения, влияющие на поведение, перечислены рядом с флагами,
@@ -285,6 +286,7 @@ python -m pytopyx embed demo/json-viewer/run.py -o dist \
 | `--windowed` | линковать как Windows **GUI** приложение: без окна консоли (подсистема PE 2 - WINDOWS) |
 | `--console` | линковать как **консольное** приложение (по умолчанию; подсистема PE 3 - CONSOLE); аналог `--windowed` |
 | `--skip-libs PKG` | префикс имени модуля, который **никогда** не переносить и не раскрывать при автосборе (например, `--skip-libs tornado --skip-libs gevent`). Вычищает опциональные тулкиты, не используемые приложением; жёсткий top-level импорт пропущенного модуля — ошибка автосбора. **Повторяемый** |
+| `--include PKG` | модуль или пакет, который нужно добавить, хотя к нему не ведёт ни один импорт: плагин, модуль с вычисляемым именем, необязательная часть библиотеки. **Повторяемый** |
 | `--pack-assets` | упаковать каждый `--data` каталог в `dist\_resources\<stem>\<stem>.pak` (GPAK v4: ChaCha20-Poly1305 + zstd) и перенести DLL-читалки в скрытую папку `_resources\vpk\`. Распакованные копии `--data` никогда не пишутся. Встроенный модуль `_pytopyx_assets` также патчит загрузчики pygame (image/font/mixer), чтобы игровые пути ресурсов читались прямо из pak-файлов в процессе. `open`, `os.stat`, `os.listdir` и `os.path.isfile/isdir/exists` тоже видят упакованные файлы. Библиотеки на C, которые сами открывают файлы, а также `os.scandir`, `os.walk` и `glob` их не видят |
 | `--assets-mode serve\|extract\|none` | как сгенерированный `_pytopyx_assets` выставляет pak-файлы: `serve` = loopback HTTP-сервер через `assetsrv.dll` (по умолчанию); `extract` = материализация во временный каталог на каждый запуск через `unvpk.dll` и возврат `file://` URI; `none` = полностью отключить пакинг. Внутрипроцессный pygame-шим работает в любом режиме |
 | `--vpk-key KEY` | ключ шифрования GPAK v4 (также env: `PYTOPYX_VPK_KEY`). Опционален с `--pack-assets` — иначе автоматически генерируется свежий 256-битный ключ. Он попадает внутрь программы, и его можно оттуда извлечь. **Используйте фиксированный ключ для воспроизводимых сборок** |
@@ -442,11 +444,21 @@ Qt, …). Поэтому:
   `gtk`, `cocoa`, `android`) пропускаются.
 * **Тестовые деревья** — любой модуль stdlib/site-packages в каталоге `test*`
   отбрасывается (`test.support` у `unittest`, `gevent.testing`, …).
-* **Ленивый анти-раздув** — тяжёлые опциональные стеки, которые импортируются
-  только лениво (bottle → `gevent`/Jinja2, pywebview → `tornado`, cffi → его
-  `setuptools`-шимы компиляции, механизмы `pydoc`/`doctest`) вычищаются.
-  *Жёсткий* top-level `import` того же имени всё равно побеждает и переносит
-  модуль.
+* **Необязательные пакеты** — библиотеки часто поддерживают пакеты, без которых
+  обходятся (Pillow → IPython и Qt, pydantic → Cython). Установленный пакет
+  переносится, если программа его импортирует, указывает в `requirements.txt`
+  или `pyproject.toml` либо называет в строке (`BeautifulSoup(x, "lxml")`), если
+  библиотека его требует (`Requires-Dist`) или без него не загружается, а также
+  если это небольшое дополнение (extra) импортированной библиотеки. Остальные
+  не переносятся и перечисляются в выводе; добавить их можно через
+  `--include PKG`.
+* **Средства разработки** — `pydoc`, `doctest`, `setuptools` и подобные, если без
+  них всё загружается.
+
+Импорт по постоянному имени (`import_module("plugin")`) учитывается. Если имя
+вычисляется, сборка выводит предупреждение с номером строки; такие модули нужно
+добавить через `--include`. Имена, версии и лицензии перенесённых пакетов
+сохраняются, поэтому `importlib.metadata.version()` работает.
 
 Каждый пропущенный импорт перечислен с его причиной в диагностике сборки
 (консоль, или файл лога при `--log PATH`).
@@ -621,7 +633,8 @@ C находится сам; если его нет, окно даёт ссыл�
 
 ```text
 python gui/entry.py            # из исходников
-dist-gui\pytopyx-gui.exe      # готовая сборка
+dist\pytopyx\pytopyx-gui.exe   # готовая сборка
+pytopyx gui [app.py]           # то же из терминала
 ```
 
 Само окно — расширение на Rust (`gui\native`, WebView2 через `wry`), в которое
@@ -635,7 +648,7 @@ dist-gui\pytopyx-gui.exe      # готовая сборка
 1. `npm run build`: страница, `gui\native\frontend` → `gui\native\static`;
 2. `cargo build --release` в `gui\native`;
 3. копия `appkit.dll` → `tooling\appkit.pyd`;
-4. `python gui\build_gui.py`: готовая `dist-gui\pytopyx-gui.exe`.
+4. `python exe\build.py`: `dist\pytopyx` с `pytopyx.exe` и `pytopyx-gui.exe`.
 
 Флаги: `-SkipFrontend`, `-SkipRust` (взять готовый `appkit.pyd`), `-SkipPython`
 (остановиться после `appkit.pyd`), `-Smoke` (ещё и открыть настоящее окно в
@@ -708,13 +721,11 @@ python -m pytopyx embed demo/json-viewer/run.py -o dist \
 ### Kivy
 
 ```bash
-python -m pytopyx embed main.py --exe-name MyGame --windowed --data data ^
-    --skip-libs pygame --skip-libs IPython --skip-libs PySide6
+python -m pytopyx embed main.py --exe-name MyGame --windowed --data data
 ```
 
-Kivy пробует много необязательных библиотек, и все установленные попадут в сборку.
-Собирайте из виртуального окружения только с нужными зависимостями или
-используйте `--skip-libs`.
+Kivy пробует много необязательных библиотек. Те, что программа не использует, не
+переносятся; нужные добавляются через `--include` (`--include pillow`).
 
 ---
 
@@ -903,12 +914,11 @@ PytoPyx/
 │   ├── samples/           # примеры входов .py для end-to-end тестов
 │   ├── integration/test_cython_compile.py   # реальные проверки компиляции `cython -3`
 │   └── integration/test_embed.py            # реальная сборка exe (embed)
-├── cli/                     # самосборка CLI
+├── exe/                     # сборка PytoPyx самим собой
 │   ├── entry.py             # точка входа pytopyx.exe
-│   └── build_cli.py         # embed-сборка dist-ptp\pytopyx.exe
+│   └── build.py             # dist\pytopyx: обе программы в одной папке
 ├── gui/                     # desktop GUI (self-hosting)
 │   ├── entry.py             # точка входа pytopyx-gui.exe
-│   ├── build_gui.py         # embed-сборка dist-gui\pytopyx-gui.exe
 │   ├── pytopyx_gui/         # приложение + bridge к нативному окну (appkit.pyd)
 │   └── native/              # окно: исходники на Rust, страница на Svelte
 ├── tooling/                 # нативные инструменты (vpk/unvpk/assetsrv), Inno Setup

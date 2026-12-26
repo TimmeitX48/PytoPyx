@@ -39,7 +39,7 @@ from ..discovery import (
     find_compiler,
     module_stem,
 )
-from .libs import _copy_package_data, _write_lib_module_plan
+from .libs import _copy_package_data, _copy_package_info, _write_lib_module_plan
 from .pack import (
     _auto_generate_key,
     _copy_data_dir,
@@ -56,6 +56,7 @@ from .inno import _INNO_FILES, _resolve_iscc, _run_installer
 from ..toolkit import _check_reserved, _work_dir, _write_pxd_deps
 from ...depgraph import DependencyGraph, module_name
 from ...imports import parse_file
+from ...packages import installed_signature
 from ... import libsdl
 
 
@@ -149,6 +150,12 @@ def _skip_libs_hint(errors) -> str:
     names = sorted({e.name.split(".")[0] for e in errors})
     if not names:
         return ""
+    other = next((e for e in errors if "is for another Python" in e.reason), None)
+    if other is not None:
+        return (
+            f"; {other.reason}. Install the packages for that version or let "
+            "PytoPyx fetch them with --autodownload"
+        )
     return (
         "; if a missing C-extension is not needed by your app, pass "
         f"--skip-libs {' --skip-libs '.join(names)}"
@@ -201,6 +208,7 @@ def build_embed(
     setup_iss: "Optional[str | Path]" = None,
     standalone: bool = True,
     full_python: bool = False,
+    add_libs: "Sequence[str]" = (),
 ) -> Path:
     """Translate *sources* and build a standalone application.
 
@@ -244,6 +252,9 @@ def build_embed(
         (e.g. ``["tornado", "gevent"]``).  Seed modules are never pruned; a
         hard top-level ``import`` of a listed module is an auto-collection
         error (matches the Nuitka "nofollow" behaviour).
+    add_libs : list of str
+        Modules or packages to add although no import leads to them: plugins,
+        modules imported by a computed name, optional parts of a library.
     pack_assets : bool
         When True, every *data* directory is packed via the in-process native
         packer (``vpk.dll``) into ``_resources\\<stem>\\<stem>.pak`` (GPAK v4:
@@ -322,6 +333,7 @@ def build_embed(
             vpk_level, assets_dll, vpk_dll, strip_assets, vpk_no_hidden, log,
             dump_imports, work, jobs, cache, progress, lib_sources,
             autodownload, project_roots, setup_iss, standalone, full_python,
+            add_libs,
         )
 
 
@@ -376,6 +388,7 @@ def _build_embed(
     setup_iss: "Optional[str | Path]" = None,
     standalone: bool = True,
     full_python: bool = False,
+    add_libs: "Sequence[str]" = (),
 ) -> Path:
     """Shared implementation of :func:`build_embed` given a prepared *work*
     directory that the caller owns (and cleans up)."""
@@ -461,6 +474,7 @@ def _build_embed(
     log_entries: "list[str]" = []
     sys_dirs: "list[Path]" = []
     unused_modules: "Sequence[str]" = ()
+    packages: "list[tuple[Path, str]]" = []  # (dist-info, its entry points)
 
     _phase("graph")
     scan_sources = list(sources)
@@ -472,6 +486,7 @@ def _build_embed(
         if lib_sources:
             sys_dirs = [*[Path(p) for p in lib_sources], *sys_dirs]
         code_key = "".join(f"\0{p}" for p in code_files)
+        code_key += "\0include" + "\0".join(add_libs) + installed_signature(sys_dirs)
         libs_live = libsdl.manifest_digest() + code_key
         libs_dir = libsdl.installed_dir()
         if libs_dir is not None:
@@ -494,31 +509,35 @@ def _build_embed(
             )
 
         if graph_info is None:
-            # With autodownload, collect once, fetch whatever is missing
-            # (through the shared libs directory) and collect again.
+            # With autodownload, fetch whatever is missing (through the shared
+            # libs directory) and collect again until nothing new is missing.
             graph = None
-            for _attempt in range(2 if autodownload else 1):
+            requested: "set[str]" = set()
+            while True:
                 graph = DependencyGraph(project_dirs, sys_dirs).collect(
                     scan_sources,
                     skip_libs=skip_libs,
                     extra=code_files,
+                    add_libs=add_libs,
                 )
-                if not autodownload or _attempt == 1:
+                missing = {
+                    e.requirement or libsdl.import_to_dist(e.name) for e in graph.errors
+                } - requested
+                if not autodownload or not missing:
                     break
-                missing = sorted({e.name.split(".")[0] for e in graph.errors})
-                if not missing:
-                    break
+                requested |= missing
                 try:
-                    installed_now = libsdl.fetch_missing_imports(missing)
+                    installed_now = libsdl.fetch(sorted(missing), verbose=False)
                 except libsdl.LibsError as exc:
                     installed_now = []
                     print(f"PytoPyx libs: auto-fetch skipped: {exc}")
                 if not installed_now:
                     break
                 fresh = libsdl.installed_dir()
-                if fresh is None or fresh in sys_dirs:
+                if fresh is None:
                     break
-                sys_dirs = [fresh, *sys_dirs]
+                if fresh not in sys_dirs:
+                    sys_dirs = [fresh, *sys_dirs]
                 libs_live = libsdl.manifest_digest() + code_key
             if dump_imports is not None:
                 _write_imports_manifest(dump_imports, graph)
@@ -558,7 +577,11 @@ def _build_embed(
         lib_plan.extend(graph_info["lib_plan"])
         data_dirs.extend(graph_info["data_dirs"])
         ext_libs.extend(graph_info["ext_libs"])
+        packages.extend(graph_info["packages"])
         log_entries.extend(graph_info["log_lines"])
+        for note in graph_info["notes"]:
+            log_entries.append(note)
+            print(f"PytoPyx embed: {note}")
         if standalone and not full_python and sys.platform == "win32":
             unused_ext, unused_modules = graph_info["unused"]
             stdlib = _stdlib_dir(sys_dirs)
@@ -819,10 +842,16 @@ def _build_embed(
     # All project modules are embedded into the exe.  The only runtime
     # dependency is the Python DLL (CPython on Windows is a DLL); copy it
     # next to the exe so the output actually runs standalone.
-    if py.dll and py.dll.is_file():
-        shutil.copy2(py.dll, out_dir / py.dll.name)
     # Names in out_dir an installer has to include besides the exe.
     shipped: "list[str]" = []
+    if py.dll and py.dll.is_file():
+        shutil.copy2(py.dll, out_dir / py.dll.name)
+        # Extensions built for the stable ABI are linked to this one.
+        for folder in (py.dll.parent, Path(py.base)):
+            if (folder / "python3.dll").is_file():
+                shutil.copy2(folder / "python3.dll", out_dir)
+                shipped.append("python3.dll")
+                break
     if sys.platform == "win32":
         shipped += ship_vc_runtime(out_dir, py)
     stdlib = _stdlib_dir(sys_dirs)
@@ -875,6 +904,7 @@ def _build_embed(
                 nativeio.copy_with_dependencies(
                     libs_dir, name, binpath, py.base, _dll_log
                 )
+        _copy_package_info(libs_dir, packages)
 
     # Bundle extra non-Python assets (frontends, configs, ...).  Without
     # --pack-assets each path is copied as-is preserving its top-level name.

@@ -9,8 +9,8 @@ on *every* rebuild (not only recompilation): a warm build reuses the emitted
 the dependency walk.
 
 The caches are only consulted while the implementing ``.py`` sources are
-available and readable.  The copy of pytopyx embedded inside ``dist-gui`` /
-``pytopyx.exe`` has no readable ``.py`` files (its modules are compiled into
+available and readable.  The copy of pytopyx embedded inside the
+packaged programs has no readable ``.py`` files (its modules are compiled into
 the executable), so ``_impl_digest`` returns ``None`` there and the caches
 would stay permanently cold.  Those builds instead fall back to the frozen
 digests baked into ``pytopyx._code_hashes`` (written by
@@ -32,8 +32,8 @@ from ...unused_stdlib import unused_stdlib
 from ..toolkit import _ccache_get, _ccache_key, _ccache_put
 from .libs import _lib_ship_plan
 
-# Frozen implementation digests for packaged builds: ``gui/build_gui.py`` and
-# ``cli/build_cli.py`` regenerate ``src/pytopyx/_code_hashes.py``
+# Frozen implementation digests for packaged builds: ``exe/build.py``
+# regenerates ``src/pytopyx/_code_hashes.py``
 # (via :func:`write_code_hashes`) before embedding, so the compiled copy can
 # key its persistent caches even though the source ``.py`` files are not
 # shipped.  Absent or stale the digests fall back to ``None`` and the caches
@@ -62,6 +62,10 @@ _TRANSLATE_IMPL = (
 # Implementation files whose changes alter the auto-collection *result*.
 _GRAPH_IMPL = (
     "depgraph.py",
+    "importscan.py",
+    "imports.py",
+    "modulefiles.py",
+    "packages.py",
     "unused_stdlib.py",
     "compilers/embed/build.py",
     "compilers/embed/cache.py",
@@ -286,6 +290,9 @@ def graph_to_info(graph, stdlib: "Optional[Path]" = None) -> dict:
         ext_libs     [(name, binary Path)]       C extensions to copy
         created_inits[Path]                      empty __init__ files written
         unused       [[str], [str]]              library parts to leave out
+        packages     [(dist-info Path, str)]     packages the program can look
+                                                 up, with their entry points
+        notes        [str]                       lines to show to the user
         log_lines    [str]                       build-log summary lines
     """
     embed = {
@@ -327,6 +334,15 @@ def graph_to_info(graph, stdlib: "Optional[Path]" = None) -> dict:
             f"  - {name}: {reason}{f' (via {imp})' if imp else ''}"
             for name, reason, imp in sorted(graph.skips)
         )
+    notes: "List[str]" = []
+    if graph.left_out:
+        notes.append(
+            "optional packages left out (add with --include): " + ", ".join(
+                f"{name} (used by {', '.join(by)})" for name, by in graph.left_out.items()))
+    if graph.unknown_imports:
+        notes.append(
+            "warning: modules imported by a computed name are not found, add them "
+            "with --include: " + ", ".join(graph.unknown_imports))
     return {
         "embed": embed,
         "extra": [node.name for node in graph.locals if node.extra],
@@ -335,6 +351,11 @@ def graph_to_info(graph, stdlib: "Optional[Path]" = None) -> dict:
         "ext_libs": ext,
         "created_inits": list(graph.created_inits),
         "unused": [sorted(names) for names in unused_stdlib(graph, stdlib)],
+        "packages": [
+            (package.info, package.entry_points_of(graph.nodes))
+            for package in graph.packages
+        ],
+        "notes": notes,
         "log_lines": lines,
     }
 
@@ -361,6 +382,8 @@ def _store_graph_snapshot(key: str, info: dict) -> None:
             str(path) for path in info["created_inits"] if path.is_file()
         ],
         "unused": info.get("unused", [[], []]),
+        "packages": [(str(path), text) for path, text in info.get("packages", [])],
+        "notes": info.get("notes", []),
         "log_lines": info["log_lines"],
     }
     with tempfile.NamedTemporaryFile(
@@ -391,6 +414,9 @@ def _graph_snapshot_valid(payload: dict) -> bool:
         for p in payload["created_inits"]:
             if not Path(p).is_file():
                 return False
+        for p, _text in payload["packages"]:
+            if not Path(p).is_dir():
+                return False
         if not isinstance(payload.get("log_lines"), list):
             return False
     except (KeyError, TypeError, OSError):
@@ -407,6 +433,8 @@ def _graph_snapshot_to_info(payload: dict) -> dict:
         "ext_libs": [(name, Path(path)) for name, path, _ in payload["ext_libs"]],
         "created_inits": [Path(path) for path in payload["created_inits"]],
         "unused": payload["unused"],
+        "packages": [(Path(path), text) for path, text in payload["packages"]],
+        "notes": payload["notes"],
         "log_lines": payload["log_lines"],
     }
 

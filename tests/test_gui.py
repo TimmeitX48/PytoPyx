@@ -399,6 +399,7 @@ def test_command_text_renders_cli_line():
             "windowed": True,
             "auto": False,
             "data": [r"assets\*", r"loc\ru.txt"],
+            "add_libs": ["openpyxl"],
             "skip_libs": ["tkinter", "unittest"],
             "jobs": 4,
             "pack_assets": True,
@@ -419,6 +420,7 @@ def test_command_text_renders_cli_line():
     assert "--windowed" in line
     assert "--no-auto" in line
     assert r"--data assets\*" in line
+    assert "--include openpyxl" in line
     assert "--skip-libs tkinter" in line
     assert "--skip-libs unittest" in line
     assert "--pack-assets" in line

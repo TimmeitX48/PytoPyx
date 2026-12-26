@@ -13,6 +13,7 @@ file (``<output>.log`` by default) so the terminal stays readable.
 from __future__ import annotations
 
 import argparse
+import subprocess
 import sys
 from pathlib import Path
 
@@ -370,6 +371,16 @@ def build_embed_parser() -> argparse.ArgumentParser:
         "Useful for pruning optional server/toolkit stacks; a hard top-level "
         "import of a skipped module is an auto-collection error",
     )
+    parser.add_argument(
+        "--include",
+        dest="add_libs",
+        action="append",
+        default=[],
+        metavar="PKG",
+        help="module or package to add although no import leads to it: a plugin, "
+        "a module imported by a computed name, an optional part of a library "
+        "(repeatable)",
+    )
     pack = parser.add_argument_group("protected assets (GPAK v4)")
     pack.add_argument(
         "--pack-assets",
@@ -549,6 +560,7 @@ def _cmd_embed(argv: "list[str]") -> int:
             exe_name=args.exe_name,
             windowed=args.windowed,
             skip_libs=args.skip_libs,
+            add_libs=args.add_libs,
             autodownload=args.autodownload,
             setup_iss=args.setup_iss,
             pack_assets=args.pack_assets,
@@ -668,6 +680,19 @@ def _cmd_libs(argv: "list[str]") -> int:
 # ----------------------------------------------------------------------
 
 
+def _cmd_gui(argv: "list[str]") -> int:
+    """Open the window, optionally with a project or a ``.py`` file."""
+    exe = Path(sys.executable).resolve().parent / "pytopyx-gui.exe"
+    if not exe.is_file():
+        print("error: the window is part of the PytoPyx download, not of the "
+              "Python package: https://github.com/TimmeitX48/PytoPyx/releases",
+              file=sys.stderr)
+        return 1
+    # The window opens files relative to its own folder.
+    subprocess.Popen([str(exe), *(str(Path(a).resolve()) for a in argv[:1])])
+    return 0
+
+
 def main(argv: "list[str] | None" = None) -> int:
     args_list = list(sys.argv[1:] if argv is None else argv)
     # -m module passthrough: enables the embedded pytopyx.exe to act as a
@@ -705,6 +730,8 @@ def main(argv: "list[str] | None" = None) -> int:
         return _cmd_install(args_list[1:])
     if args_list and args_list[0] == "libs":
         return _cmd_libs(args_list[1:])
+    if args_list and args_list[0] == "gui":
+        return _cmd_gui(args_list[1:])
     if args_list and args_list[0] == "clean-temp":
         return _cmd_clean_temp(args_list[1:])
     args = build_arg_parser().parse_args(args_list)

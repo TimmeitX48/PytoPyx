@@ -5,7 +5,7 @@ import { writable, derived, get } from "svelte/store";
 import { translate } from "./texts.js";
 
 export const cfg = writable({
-  language: "ru", sources: [], main: null, data: [], skip_libs: [], out: "dist", exe_name: null,
+  language: "ru", sources: [], main: null, data: [], add_libs: [], skip_libs: [], out: "dist", exe_name: null,
   mode: "dir", windowed: false, auto: true, autodownload: false, cache: true,
   jobs: null, prefer: "gcc", compiler: null, pack_assets: false,
   assets_mode: "serve", vpk_key: "", vpk_level: 9,

@@ -1,9 +1,9 @@
-# Full GUI rebuild chain: npm -> cargo -> python (embed).
+# Builds everything: npm -> cargo -> python.
 #
 #   1. npm run build           Svelte page -> gui\native\static
 #   2. cargo build             native window (the page is compiled in)
 #   3. copy appkit.dll      -> tooling\appkit.pyd
-#   4. python gui\build_gui.py -> dist-gui\pytopyx-gui.exe
+#   4. python exe\build.py  -> dist\pytopyx (pytopyx.exe, pytopyx-gui.exe)
 #
 # Usage:
 #   .\build_all.ps1                full chain
@@ -76,9 +76,9 @@ if (-not $SkipRust) {
 }
 if ($SkipPython) { return }
 
-# --- 3. Python embed build (whole pytopyx -> dist-gui) ------------------------
-Step "python gui\build_gui.py (embed)"
-# The exe locks tooling\appkit.pyd while running -> kill it first.
+# --- 3. Both programs -> dist\pytopyx ------------------------------------------
+Step "python exe\build.py"
+# A running window locks its files -> close it first.
 $procs = Get-Process pytopyx-gui -ErrorAction SilentlyContinue
 if ($procs) {
     $procs | Stop-Process -Force
@@ -86,8 +86,8 @@ if ($procs) {
 }
 Push-Location $PytoPyx
 try {
-    & $Python gui\build_gui.py
-    if ($LASTEXITCODE -ne 0) { throw "build_gui.py failed ($LASTEXITCODE)" }
+    & $Python exe\build.py
+    if ($LASTEXITCODE -ne 0) { throw "exe\build.py failed ($LASTEXITCODE)" }
 } finally {
     Pop-Location
 }
@@ -106,4 +106,4 @@ if ($Smoke) {
     }
 }
 
-Step "done: $(Join-Path $PytoPyx 'dist-gui\pytopyx-gui.exe')"
+Step "done: $(Join-Path $PytoPyx 'dist\pytopyx')"

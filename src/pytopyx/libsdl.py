@@ -1001,13 +1001,3 @@ def remove(*names: str) -> "list[str]":
 def upgrade(*names: str, index: "Optional[str]" = None) -> "list[str]":
     """Reinstall *names* at their newest compatible version (with deps)."""
     return fetch(names, upgrade=True, index=index)
-
-
-def fetch_missing_imports(
-    imports: "Sequence[str]",
-    index: "Optional[str]" = None,
-    verbose: bool = False,
-) -> "list[str]":
-    """Install every distribution backing the top-level *imports* (deps kept)."""
-    dists = [import_to_dist(n) for n in imports]
-    return fetch(dists, index=index, verbose=verbose)

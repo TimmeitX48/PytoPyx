@@ -125,6 +125,8 @@ def _command_text(settings: "BuildSettings", out_dir: str) -> str:
         parts.append("--full-python")
     for d in s.data:
         parts += ["--data", _cmd_quote(d)]
+    for lib in s.add_libs:
+        parts += ["--include", _cmd_quote(lib)]
     for lib in s.skip_libs:
         parts += ["--skip-libs", _cmd_quote(lib)]
     if s.windowed:
@@ -413,7 +415,7 @@ def _handle(app: _AppState, ev: "dict | None") -> bool:
         paths = ev.get("paths") or []
         if not paths:
             return True
-        if key in ("sources", "data", "skip_libs"):
+        if key in ("sources", "data", "add_libs", "skip_libs"):
             merged = list(getattr(app.settings, key, None) or [])
             for p in paths:
                 if p not in merged:
