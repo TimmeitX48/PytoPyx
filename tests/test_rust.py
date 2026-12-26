@@ -7,6 +7,7 @@ from pathlib import Path
 
 import ast
 import pytest
+import sys
 
 from pytopyx.backends import RustPyO3Backend
 from pytopyx.compilers import CompilerError, build_rust
@@ -218,9 +219,6 @@ def test_rust_build_and_import(tmp_path, monkeypatch):
     assert built.name == ("rustpkg.pyd" if sys.platform == "win32" else "rustpkg.so")
     assert built.is_file()
     assert (out_dir / "_rustpkg_slow.py").is_file()
-
-    sys_path_before = None
-    import sys
 
     saved = sys.path[:]
     sys.path.insert(0, str(out_dir))
