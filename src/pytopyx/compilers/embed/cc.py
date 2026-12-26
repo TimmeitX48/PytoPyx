@@ -1,9 +1,7 @@
 from __future__ import annotations
 
-import os
 import re
 import shutil
-import subprocess
 import sys
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional
@@ -15,10 +13,11 @@ from ..toolkit import (
     _ccache_get,
     _ccache_key,
     _ccache_put,
+    _compiler_fingerprint,
     _mingw_import_lib,
     _pxd_digest,
-    _vcvarsall_for,
     _cythonize,
+    _run_cl,
     _run_cython,
 )
 
@@ -138,34 +137,6 @@ def _cython_embed_modules(
 # the SHA-256 of every input it depends on, so a warm build copies the cached
 # artifact back instead of re-running Cython / the compiler.
 # ---------------------------------------------------------------------------
-_compiler_versions: "Dict[str, str]" = {}
-
-
-def _compiler_fingerprint(compiler: Compiler) -> str:
-    """A string identifying a specific compiler binary (path, size/mtime and
-    version), so cached objects are invalidated when the toolchain changes."""
-    cc = Path(compiler.cc)
-    try:
-        stat = cc.stat()
-        stamp = f"{stat.st_size}:{stat.st_mtime_ns}"
-    except OSError:
-        stamp = "?"
-    key = f"{compiler.kind}|{os.path.normcase(str(cc.resolve()))}|{stamp}"
-    if key not in _compiler_versions:
-        version = ""
-        if compiler.kind == "gcc":
-            try:
-                res = run_tool(
-                    [str(cc), "-dumpversion"], timeout=30,
-                )
-                if res.returncode == 0:
-                    version = res.stdout.strip()
-            except (OSError, subprocess.SubprocessError):
-                version = ""
-        _compiler_versions[key] = version
-    return key + "|" + _compiler_versions[key]
-
-
 def _cythonize_cached(
     pyx: Path,
     c_file: Path,
@@ -315,14 +286,9 @@ def _compile_c_to_obj(
         if result.returncode != 0:
             raise CompilerError(f"gcc -c failed:\n{result.stdout}\n{result.stderr}")
     elif compiler.kind == "cl":
-        vcvars = _vcvarsall_for(compiler.cc)
-        inc_flags = " ".join(f'/I "{i}"' for i in include_dirs) if include_dirs else ""
-        command = (
-            f'call "{vcvars}" x64 >nul && '
-            f'"{compiler.cc}" /nologo /c /O2 /DNDEBUG '
-            f'/I "{py.include_dir}" {inc_flags} "{c_file}" /Fo:"{obj_file}"'
-        )
-        result = run_tool(["cmd", "/c", command])
+        args = ["/c", "/O2", "/DNDEBUG", f"/I{py.include_dir}"]
+        args += [f"/I{inc}" for inc in include_dirs]
+        result = _run_cl(compiler.cc, [*args, str(c_file), f"/Fo:{obj_file}"])
         if result.returncode != 0:
             raise CompilerError(f"cl /c failed:\n{result.stdout}\n{result.stderr}")
     else:
@@ -364,16 +330,15 @@ def _link_embed(
         if result.returncode != 0:
             raise CompilerError(f"gcc link failed:\n{result.stdout}\n{result.stderr}")
     elif compiler.kind == "cl":
-        vcvars = _vcvarsall_for(compiler.cc)
         pylib = py.libs_dir / f"{py.pyname}.lib"
-        objs = " ".join(f'"{o}"' for o in objects)
-        subsystem = " /SUBSYSTEM:WINDOWS /ENTRY:wmainCRTStartup" if windowed else ""
-        command = (
-            f'call "{vcvars}" x64 >nul && '
-            f'"{compiler.cc}" /nologo /O2 {objs} '
-            f'"{pylib}"{subsystem} /Fe:"{out_exe}"'
-        )
-        result = run_tool(["cmd", "/c", command])
+        # The modules export PyInit_*, so the linker also writes an import
+        # library; it must not end up next to the program.
+        implib = objects[0].with_name("exports.lib")
+        args = [*map(str, objects), str(pylib), f"/Fe:{out_exe}",
+                "/link", f"/IMPLIB:{implib}"]
+        if windowed:
+            args += ["/SUBSYSTEM:WINDOWS", "/ENTRY:wmainCRTStartup"]
+        result = _run_cl(compiler.cc, args)
         if result.returncode != 0:
             raise CompilerError(f"cl link failed:\n{result.stdout}\n{result.stderr}")
     else:

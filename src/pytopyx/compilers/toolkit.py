@@ -12,7 +12,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterable, Iterator, List, Optional
 
-from .discovery import CompilerError, PythonEnv
+from .discovery import Compiler, CompilerError, PythonEnv
 from ..proc import run_tool
 
 
@@ -99,7 +99,7 @@ def cleanup_temp_dirs(
     ``0`` (or pass *force* to ignore the age entirely) to delete every match.
     Returns the number of directories removed; never raises."""
     if not prefixes:
-        prefixes = ("pytopyx_embed_", "pytopyx_pkg_", "pytopyx-implib-")
+        prefixes = ("pytopyx_embed_", "pytopyx_pkg_", "pytopyx-implib-", "pytopyx-cl-")
     removed = 0
     for p in prefixes:
         for stale in _stale_work_dirs(p, older_than_days=older_than_days):
@@ -246,6 +246,34 @@ def _pxd_digest(include_dirs: "Iterable[Path | str]" = ()) -> bytes:
             h.update(data)
             h.update(b"\0")
     return h.digest() if any_ else b""
+
+
+_compiler_versions: "dict[str, str]" = {}
+
+
+def _compiler_fingerprint(compiler: Compiler) -> str:
+    """A string identifying a specific compiler binary (path, size/mtime and
+    version), so cached objects are invalidated when the toolchain changes."""
+    cc = Path(compiler.cc)
+    try:
+        stat = cc.stat()
+        stamp = f"{stat.st_size}:{stat.st_mtime_ns}"
+    except OSError:
+        stamp = "?"
+    key = f"{compiler.kind}|{os.path.normcase(str(cc.resolve()))}|{stamp}"
+    if key not in _compiler_versions:
+        version = ""
+        if compiler.kind == "gcc":
+            try:
+                res = run_tool(
+                    [str(cc), "-dumpversion"], timeout=30,
+                )
+                if res.returncode == 0:
+                    version = res.stdout.strip()
+            except (OSError, subprocess.SubprocessError):
+                version = ""
+        _compiler_versions[key] = version
+    return key + "|" + _compiler_versions[key]
 
 
 _include_digests: "dict[str, bytes]" = {}
@@ -421,3 +449,33 @@ def _vcvarsall_for(cl: Path) -> Path:
     if candidate.is_file():
         return candidate
     raise CompilerError(f"could not find vcvarsall.bat near {cl}")
+
+
+_msvc_envs: "dict[Path, dict[str, str]]" = {}
+_msvc_lock = threading.Lock()
+
+
+def _msvc_env(cl: Path) -> "dict[str, str]":
+    """The environment vcvarsall.bat sets up for *cl*.
+
+    Read once per process: the script takes more than a second."""
+    with _msvc_lock:
+        if cl not in _msvc_envs:
+            # /u makes ``set`` print UTF-16, whatever the console code page is.
+            result = run_tool(
+                f'cmd /u /d /s /c "call "{_vcvarsall_for(cl)}" x64 >nul && set"',
+                encoding="utf-16-le",
+            )
+            env = {}
+            for line in result.stdout.splitlines():
+                name, sep, value = line.partition("=")
+                if name and sep:
+                    env[name.upper()] = value
+            if result.returncode != 0 or "INCLUDE" not in env:
+                raise CompilerError(f"vcvarsall.bat failed for {cl}")
+            _msvc_envs[cl] = env
+        return _msvc_envs[cl]
+
+
+def _run_cl(cl: Path, args: "list[str]"):
+    return run_tool([str(cl), "/nologo", *args], env=_msvc_env(cl))

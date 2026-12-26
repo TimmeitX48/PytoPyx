@@ -225,6 +225,7 @@ python -m pytopyx build api.py --compiler C:\w64devkit\bin\gcc.exe
 | `-o, --out DIR` | output directory for the `.pyd` (default: `./build`) |
 | `--prefer gcc\|cl` | preferred compiler kind when several are available (default `gcc`) |
 | `--compiler PATH` | use this exact C compiler executable instead of auto-detection |
+| `--no-ccache` | compile again even if the same `.py` code was built before |
 
 The `build` subcommand **auto-discovers a C compiler** on the machine:
 
@@ -776,9 +777,6 @@ dominated by library calls gains nothing.
   assignment is dropped.
 * **Direct iteration**: `for i in range(len(a))` over a typed array whose body
   only reads `a[i]` becomes `for v in a`.
-
-`tooling\bench.ps1` builds `tests/samples/bench/benchmarks.py` and prints the
-speedups on your machine.
 
 ---
 

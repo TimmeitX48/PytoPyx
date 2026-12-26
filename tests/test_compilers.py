@@ -236,3 +236,78 @@ def test_output_does_not_contain_the_users_folder(tmp_path, monkeypatch):
                            standalone=False, cache=False))
     for built in (pyd, exe):
         assert b"secretuser" not in built.read_bytes(), built.name
+
+
+_msvc = next((c for c in discover_compilers() if c.kind == "cl"), None)
+
+
+@pytest.mark.skipif(_msvc is None, reason="no MSVC")
+def test_msvc_builds_pyd_and_exe(tmp_path):
+    pytest.importorskip("cython")
+    from pytopyx.compilers import build_embed
+
+    home = tmp_path / "with space & sign"
+    home.mkdir()
+    src = home / "m.py"
+    src.write_text("def f(x):\n    return x + 1\nprint(f(1))\n", encoding="utf-8")
+
+    pyd = Path(build_pyd(src, home / "pyd", compiler=_msvc, cache=False))
+    assert [p.name for p in pyd.parent.iterdir()] == ["m.pyd"]
+    done = subprocess.run([sys.executable, "-c", "import m; print(m.__file__)"],
+                          cwd=pyd.parent, capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.split()[0] == "2" and "m.pyd" in done.stdout
+
+    for windowed in (False, True):
+        out = home / f"exe{windowed}"
+        exe = Path(build_embed([src], out, compiler=_msvc, windowed=windowed,
+                               cache=False))
+        assert not [p.name for p in out.iterdir() if p.suffix in (".lib", ".exp", ".obj")]
+        done = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
+        assert done.returncode == 0, done.stderr
+        if not windowed:
+            assert done.stdout.strip() == "2"
+
+
+@pytest.mark.skipif(not _has_compiler, reason="no C compiler available")
+def test_build_pyd_reuses_the_same_code(tmp_path, monkeypatch):
+    pytest.importorskip("cython")
+    from pytopyx.compilers import pyd_build
+
+    monkeypatch.setenv("PYTOPYX_CCACHE_DIR", str(tmp_path / "cc"))
+    links = []
+    link = pyd_build._link
+    monkeypatch.setattr(pyd_build, "_link", lambda *a: links.append(a) or link(*a))
+    src = tmp_path / "m.py"
+    src.write_text("X = 1\n", encoding="utf-8")
+    first = build_pyd(src, tmp_path / "a").read_bytes()
+    assert build_pyd(src, tmp_path / "b").read_bytes() == first
+    assert len(links) == 1
+    src.write_text("X = 2\n", encoding="utf-8")
+    build_pyd(src, tmp_path / "b")
+    build_pyd(src, tmp_path / "b", cache=False)
+    assert len(links) == 3
+
+
+@pytest.mark.skipif(not _has_compiler, reason="no C compiler available")
+def test_timings_cover_the_whole_build(tmp_path, monkeypatch, capsys):
+    pytest.importorskip("cython")
+    import re
+    import time
+
+    from pytopyx.compilers import build_embed
+    from pytopyx.compilers.embed import build
+
+    compile_one = build._compile_c_to_obj_cached
+
+    def slow(*args, **kwargs):
+        time.sleep(1)
+        return compile_one(*args, **kwargs)
+
+    monkeypatch.setattr(build, "_compile_c_to_obj_cached", slow)
+    (tmp_path / "helper.py").write_text("X = 1\n", encoding="utf-8")
+    src = tmp_path / "m.py"
+    src.write_text("import helper\n", encoding="utf-8")
+    build_embed([src], tmp_path / "out", jobs=1, standalone=False)
+    seconds = re.search(r" compile=([\d.]+)s", capsys.readouterr().out)
+    assert float(seconds.group(1)) >= 2

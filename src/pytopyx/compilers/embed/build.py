@@ -381,18 +381,16 @@ def _build_embed(
     directory that the caller owns (and cleans up)."""
 
     _timings: "list[tuple[str, float]]" = []
-    _seen_phases: "set[str]" = set()
     _open_phase: "list[Optional[str], float]" = [None, 0.0]
 
     def _phase(phase: "str", i: "Optional[int]" = None, n: "Optional[int]" = None, **details) -> None:
-        now = time.monotonic()
         prev, start = _open_phase
-        if prev is not None:
-            _timings.append((prev, now - start))
-            _open_phase[0] = None
-        if phase not in _seen_phases:
-            _seen_phases.add(phase)
-            _open_phase[0], _open_phase[1] = phase, now
+        # Progress inside a phase repeats its name.
+        if phase != prev:
+            now = time.monotonic()
+            if prev is not None:
+                _timings.append((prev, now - start))
+            _open_phase[:] = phase, now
         if progress is not None:
             progress({"phase": phase, "i": i, "n": n, **details})
 

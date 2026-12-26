@@ -11,13 +11,20 @@ from .discovery import (
     CompilerError,
     PythonEnv,
     find_compiler,
+    get_cython_version,
     module_stem,
     source_kind,
 )
 from .toolkit import (
+    _c_headers_digest,
+    _ccache_get,
+    _ccache_key,
+    _ccache_put,
+    _compiler_fingerprint,
     _cythonize,
     _mingw_import_lib,
-    _vcvarsall_for,
+    _pxd_digest,
+    _run_cl,
     _work_dir,
     _write_pxd_deps,
     _check_reserved,
@@ -44,10 +51,13 @@ def build_pyd(
     compiler: "Optional[Compiler]" = None,
     *,
     exact: bool = False,
+    cache: bool = True,
 ) -> Path:
     """Compile *source* (.py or .pyx) into ``<out_dir>/<stem>.pyd``.
 
     ``exact`` ignores ``float`` annotations (see :class:`Translator`).
+    ``cache`` reuses the module built earlier from the same ``.py`` code; a
+    ``.pyx`` may include files that are not tracked and is always compiled.
     Returns the path of the freshly built extension module.
     """
     src = Path(source)
@@ -81,13 +91,27 @@ def build_pyd(
         )
 
     try:
+        out_pyd = out_dir / (stem + ".pyd")
+        key = None
+        if cache and kind == "py":
+            py = PythonEnv.detect()
+            key = _ccache_key(
+                "pyd:v1", stem, pyx.read_bytes(), _pxd_digest((work,)),
+                repr(get_cython_version()), _compiler_fingerprint(compiler),
+                py.pyname, _c_headers_digest(py.include_dir),
+            )
+            cached = _ccache_get("pyd", key)
+            if cached is not None:
+                shutil.copy2(cached, out_pyd)
+                return out_pyd
         c_file = work / (stem + ".c")
         _cythonize(pyx, c_file, (work,) if kind == "py" else ())
-        out_pyd = out_dir / (stem + ".pyd")
         _link(compiler, c_file, out_pyd)
 
         if not out_pyd.is_file():
             raise CompilerError(f"build finished but {out_pyd} was not produced")
+        if key is not None:
+            _ccache_put("pyd", key, out_pyd)
         return out_pyd
     finally:
         if temp_work:
@@ -201,16 +225,14 @@ def _compile_with_gcc(
 def _compile_with_msvc(
     compiler: Compiler, c_file: Path, out_pyd: Path, py: PythonEnv
 ) -> None:
-    vcvars = _vcvarsall_for(compiler.cc)
     pylib = py.libs_dir / f"{py.pyname}.lib"
-    command = (
-        f'call "{vcvars}" x64 >nul && '
-        f'"{compiler.cc}" /nologo /O2 /DNDEBUG /LD "{c_file}" '
-        f'/I "{py.include_dir}" "{pylib}" /Fe:"{out_pyd}"'
-    )
-    result = run_tool(
-        ["cmd", "/c", command]
-    )
+    with _work_dir("pytopyx-cl-") as work:
+        # cl and the linker leave .obj, .lib and .exp files behind.
+        result = _run_cl(compiler.cc, [
+            "/O2", "/DNDEBUG", "/LD", f"/I{py.include_dir}", str(c_file),
+            str(pylib), f"/Fo:{work / 'module.obj'}", f"/Fe:{out_pyd}",
+            "/link", f"/IMPLIB:{work / 'module.lib'}",
+        ])
     if result.returncode != 0:
         raise CompilerError(
             f"MSVC cl failed:\n{result.stdout}\n{result.stderr}"

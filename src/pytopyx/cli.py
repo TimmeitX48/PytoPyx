@@ -144,6 +144,11 @@ def build_cmd_parser() -> argparse.ArgumentParser:
         help="do not rely on `float` annotations: behave exactly like Python "
         "even when an annotated value is really an int",
     )
+    parser.add_argument(
+        "--no-ccache",
+        action="store_true",
+        help="compile again even if the same code was built before",
+    )
     return parser
 
 
@@ -196,7 +201,8 @@ def _cmd_build(argv: "list[str]") -> int:
 
     try:
         out = build_pyd(
-            args.source, args.out, compiler=compiler, exact=args.exact
+            args.source, args.out, compiler=compiler, exact=args.exact,
+            cache=not args.no_ccache,
         )
     except CompilerError as exc:
         print(f"error: {exc}", file=sys.stderr)
