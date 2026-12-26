@@ -37,6 +37,7 @@ def test_interpreter_dll_names_match_running_python():
     assert expected in names
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows only")
 def test_resolves_to_windows_system(tmp_path, monkeypatch):
     windir = tmp_path / "Windows"
     system32 = windir / "System32"
@@ -52,6 +53,7 @@ def test_resolves_to_windows_system(tmp_path, monkeypatch):
     assert nativeio._resolves_to_windows_system(wow)
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows only")
 def test_windows_system_dll_skipped_in_native_deps(tmp_path, monkeypatch):
     windir = tmp_path / "Windows"
     system32 = windir / "System32"

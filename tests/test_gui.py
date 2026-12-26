@@ -325,7 +325,7 @@ def test_worker_builds_real_exe(tmp_path):
     )
     assert result.returncode == 0, result.stderr
     assert "hello from pytopyx" in result.stdout
-    assert (out_dir / "python312.dll").is_file()
+    assert (out_dir / "python{}{}.dll".format(*sys.version_info)).is_file()
 
 
 def test_worker_builds_packed_assets(tmp_path):

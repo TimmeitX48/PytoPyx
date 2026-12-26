@@ -6,6 +6,7 @@ the auto-collection error path runs before any C compilation occurs.
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import pytest
@@ -27,6 +28,7 @@ def _no_real_build(monkeypatch):
     monkeypatch.setattr(_embed_build, "get_cython_version", lambda: (3, 1, 0))
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows only")
 def test_auto_unresolved_import_raises_and_logs(tmp_path):
     """An unresolvable import stops the build with a CompilerError and writes
     a .log listing the failure when ``log`` is requested."""

@@ -198,6 +198,7 @@ def test_cli_embed_no_sources_exits_error(capsys):
     assert excinfo.value.code == 2
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows only")
 def test_cli_embed_missing_source_exits_error(tmp_path, capsys):
     rc = main(["embed", str(tmp_path / "missing.py")])
     assert rc == 1

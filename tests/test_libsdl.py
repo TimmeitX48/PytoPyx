@@ -134,6 +134,7 @@ class TestVersionAndMarkers:
         assert libsdl._satisfies("!=2.0,>=2", "2.1")
         assert not libsdl._satisfies("!=2.*,>=2", "2.4")
 
+    @pytest.mark.skipif(sys.platform != "win32", reason="Windows only")
     def test_env_marker(self):
         assert libsdl.env_marker("platform_system == 'Windows'") is True
         assert libsdl.env_marker(f"sys_platform == '{sys.platform}'") is True
@@ -144,6 +145,7 @@ class TestVersionAndMarkers:
         assert libsdl.env_marker("extra == 'x'") is False
         assert libsdl.env_marker("") is True
 
+    @pytest.mark.skipif(sys.platform != "win32", reason="Windows only")
     def test_compat_score(self):
         own = f"cp{libsdl.sys_minor()}"
         plat = libsdl._target()["platform"]

@@ -125,6 +125,7 @@ def test_nonexistent_import_is_error(tmp_path):
 # stdlib / third-party via injected sys_dirs
 # ------------------------------------------------------------------
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows only")
 def test_pure_and_extension_libs_classified(tmp_path):
     # Fake an install tree: a pure package and a C-extension module.
     site = tmp_path / "site"
@@ -164,6 +165,7 @@ def test_third_party_pure_package_walked_transitively(tmp_path):
     assert not g.errors
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows only")
 def test_graph_collections_split(tmp_path):
     site = tmp_path / "site"
     _write(site, {"pure/__init__.py": "", "_ext.pyd": b"MZ"})
@@ -223,6 +225,7 @@ def test_top_level_unresolvable_import_of_lazy_module_is_skipped(tmp_path):
     assert not g.errors
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows only")
 def test_abi_tagged_c_extension_found(tmp_path):
     site = tmp_path / "site"
     site.mkdir(parents=True, exist_ok=True)

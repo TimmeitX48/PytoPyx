@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -50,6 +51,7 @@ def test_default_sys_dirs_include_host_site(tmp_path, monkeypatch):
     assert sp in dirs
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows only")
 def test_known_locations_discovers_installed_python(tmp_path, monkeypatch):
     sp = _make_sp(tmp_path / "Python312")
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))

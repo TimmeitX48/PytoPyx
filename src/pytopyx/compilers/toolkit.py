@@ -58,7 +58,7 @@ def _stale_work_dirs(prefix: str, older_than_days: int = _STALE_WORK_AGE_DAYS) -
             if not candidate.is_dir():
                 continue
             try:
-                if candidate.stat().st_mtime < cutoff:
+                if older_than_days <= 0 or candidate.stat().st_mtime < cutoff:
                     stale.append(candidate)
             except OSError:
                 continue
