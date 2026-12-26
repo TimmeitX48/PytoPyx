@@ -31,6 +31,7 @@ import copy
 from typing import Dict, List, Optional, Set, Tuple
 
 from .dense import make_twin, prove
+from .libm import MAX_EXPONENT, NUMPY_POWER, PREFIX
 from .prover import (
     _CTYPE,
     _MATH_FLOAT,
@@ -305,6 +306,9 @@ class _ArrayProver(_FunctionProver):
     @staticmethod
     def _np_binop(a: str, op: ast.operator, b: str, right: ast.expr) -> str:
         both = {a, b}
+        if isinstance(op, ast.Pow) and a == "npf":
+            n = const_int(right)
+            return "npf" if n is not None and 0 <= n <= MAX_EXPONENT else UNKNOWN
         if not isinstance(op, _ARITH) or not both <= _NUMBERS:
             return UNKNOWN
         if "npi" in both:
@@ -1048,6 +1052,8 @@ class _Lower:
         if k == "npi":
             name = {ast.Add: "_ptp_iadd", ast.Sub: "_ptp_isub", ast.Mult: "_ptp_imul"}[type(op)]
             return self._call(name, self.expr(left, "raw"), self.expr(right, "raw"))
+        if isinstance(op, ast.Pow):
+            return self._call(PREFIX + NUMPY_POWER, self.expr(left, "c"), right)
         safe = k == "npf" or _nonzero(right)
         tag = None
         if isinstance(op, ast.Div) and not safe:
@@ -1094,6 +1100,8 @@ class _Lower:
             return node
         if isinstance(node, ast.Call):
             mode = "raw" if self._takes_c(node) else "obj"
+            if self.p._c_function(node) and self.p._is_c(node):
+                self.gain += self.weight
             node.func = self.expr(node.func, "obj")
             node.args = [self.expr(a, mode) for a in node.args]
             for kw in node.keywords:

@@ -800,6 +800,21 @@ if _ptp_is_array(a, 'f', 2, -1, False) and _ptp_is_array(b, 'f', 2, -1, False):
 `python tooling/bench.py` сравнивает скорость с CPython и с кодом, который
 типизирован вручную.
 
+### Функции `math`
+
+`math.sqrt(x)` и `x ** 2` от числа C вычисляются в C: `sqrt`, `sin`, `cos`,
+`tan`, `asin`, `acos`, `atan`, `atan2`, `sinh`, `cosh`, `tanh`, `exp`, `expm1`,
+`log` (один аргумент), `log2`, `log10`, `log1p`, `pow`, `fmod`, `fabs`,
+`copysign`, `radians`, `degrees`.
+
+* Результат совпадает до последней цифры: функция берётся из той же библиотеки C,
+  что и у Python (`ucrtbase.dll` на Windows).
+* Если результат не конечен, решает Python, поэтому `math.sqrt(-1.0)` вызывает то
+  же исключение.
+* `hypot`, `floor`, `ceil` и остальные функции по-прежнему вызываются через Python.
+* В обычном режиме `x ** 2` от локальной переменной `float` может отличаться в
+  последней цифре.
+
 ### Два режима
 
 | | обычный (`pytopyx x.py`, `build`) | `--exact`, а в `embed` всегда |
@@ -910,6 +925,7 @@ PytoPyx/
 │   ├── prover.py          # AST pass 1: ProvenTypes (каким именам можно дать тип C)
 │   ├── arrays.py          # вторые тела функций для массивов numpy в аргументах
 │   ├── dense.py           # тела без проверки индексов для непрерывных массивов
+│   ├── libm.py            # функции math, вызываемые в C
 │   ├── boxing.py          # сохраняет семантику Python там, где арифметика C отличается
 │   ├── inferencer.py      # эвристики типов для бэкенда Rust
 │   ├── generator.py       # AST pass 2: PyxGenerator (генерирует .pyx)

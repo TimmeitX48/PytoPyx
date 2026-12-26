@@ -51,6 +51,7 @@ _TRANSLATE_IMPL = (
     "prover.py",
     "arrays.py",
     "dense.py",
+    "libm.py",
     "boxing.py",
     "generator.py",
     "optimize.py",

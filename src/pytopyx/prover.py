@@ -23,8 +23,8 @@ arguments, ``cpdef`` functions, ``cdef class`` attributes and typed numpy
 ``trust_annotations=False``, because ordinary programs annotate loosely
 (``amount: float`` that is really given an ``int``).
 
-Integers are never typed as C integers outside loop counters: Python ints do
-not overflow, C ints do.
+Python ints do not overflow, C ints do.  So an int is typed only if it is a loop
+counter or if its bounds are known and fit into 64 bits.
 
 A counter that is mostly combined with Python objects stays an object as well:
 converting it at every use costs more than the typed loop saves.
@@ -41,6 +41,7 @@ import ast
 import copy
 from typing import Dict, Iterator, List, Optional, Set, Tuple
 
+from .libm import FUNCTIONS, MAX_EXPONENT
 from .models import ClassInfo, FunctionInfo, TypeInfo
 
 # C names Cython parses as *types* in parameter position.  A bare untyped
@@ -485,6 +486,8 @@ class ProvenTypes:
         self.star_import = False
         self.math_names: Set[str] = set()
         self.math_direct: Dict[str, str] = {}
+        #: the module changes ``math`` itself.
+        self.math_patched = False
         #: callable (possibly dotted) name -> True when it returns ``double``
         #: through a C-level call.
         self.c_functions: Dict[str, bool] = {}
@@ -569,8 +572,29 @@ class ProvenTypes:
                 for a in stmt.names:
                     if stmt.level == 0 and count.get(a.asname or a.name) == 1:
                         self.math_direct[a.asname or a.name] = a.name
+        self.math_patched = any(
+            isinstance(n, ast.Attribute) and not isinstance(n.ctx, ast.Load)
+            and isinstance(n.value, ast.Name) and n.value.id in self.math_names
+            for n in ast.walk(tree)
+        )
         if self.cross_module and self.resolver is not None:
             self._plan_cimports(tree)
+
+    def math_function(self, call: ast.AST, shadow: Set[str]) -> Optional[str]:
+        """Name of the ``math`` function *call* calls if C has the same."""
+        if not isinstance(call, ast.Call) or call.keywords or self.math_patched:
+            return None
+        f, name = call.func, None
+        if isinstance(f, ast.Name) and f.id not in shadow:
+            name = self.math_direct.get(f.id)
+        elif isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name):
+            if f.value.id in self.math_names and f.value.id not in shadow:
+                name = f.attr
+        if FUNCTIONS.get(name or "") != len(call.args) or any(
+            isinstance(a, ast.Starred) for a in call.args
+        ):
+            return None
+        return name
 
     def _plan_cimports(self, tree: ast.Module) -> None:
         """Decide which imports of local modules can be static ``cimport``s.
@@ -1137,6 +1161,10 @@ class _FunctionProver:
                 "float", "index", "long")
         if isinstance(node, ast.UnaryOp):
             return isinstance(node.op, (ast.USub, ast.UAdd)) and self._is_c(node.operand)
+        if self._c_function(node):
+            return all(self._is_c(a) for a in node.args)
+        if self._power_in_c(node):
+            return self._is_c(node.left)
         if isinstance(node, ast.BinOp):
             return self._int_in_c(node) or (
                 isinstance(node.op, (ast.Add, ast.Sub, ast.Mult, ast.Div))
@@ -1149,6 +1177,18 @@ class _FunctionProver:
         if isinstance(node, ast.Subscript):
             return self.kind(node.value) in ("mv1", "mv2")
         return isinstance(node, ast.IfExp) and self._int_in_c(node)
+
+    def _c_function(self, node: ast.AST) -> Optional[str]:
+        return self.owner.math_function(node, self.facts.shadow)
+
+    def _power_in_c(self, node: ast.AST) -> bool:
+        """``x ** 2`` of a float, see :mod:`pytopyx.libm`."""
+        return (
+            isinstance(node, ast.BinOp) and isinstance(node.op, ast.Pow)
+            and const_int(node.right) is not None
+            and 0 <= const_int(node.right) <= MAX_EXPONENT
+            and self.kind(node) == "float"
+        )
 
     def _int_in_c(self, node: ast.AST) -> bool:
         """Is *node* an int that is calculated in C, being small enough?"""
@@ -1173,6 +1213,10 @@ class _FunctionProver:
                     return True
                 if isinstance(parent.op, ast.Invert):
                     return False
+            elif self._power_in_c(parent):
+                return parent.left is child
+            elif self._c_function(parent):
+                return child is not parent.func and all(self._is_c(a) for a in parent.args)
             elif isinstance(parent, ast.IfExp) and parent.test is child:
                 return True
             elif self._int_in_c(parent):
@@ -1762,7 +1806,8 @@ class _Specializer:
         for n in base._loads(param.arg):
             p = base.parent.get(id(n))
             calculated |= isinstance(
-                p, (ast.BinOp, ast.UnaryOp, ast.Compare, ast.AugAssign))
+                p, (ast.BinOp, ast.UnaryOp, ast.Compare, ast.AugAssign)
+            ) or base._c_function(p) is not None
         index = self._is_index(param.arg, set())
         rebound = param.arg in base.bindings
         if index or isinstance(param.annotation, ast.Name) and param.annotation.id == "int":
@@ -1914,7 +1959,7 @@ class _Specializer:
                     isinstance(n, ast.Name) and n.id == use.id for n in ast.walk(other)
                 )
             )
-        if isinstance(p, ast.Compare):
+        if isinstance(p, ast.Compare) or prover._c_function(p):
             return prover.in_c(use)
         if isinstance(p, ast.AugAssign):
             return prover.in_c(use)
@@ -1924,8 +1969,9 @@ class _Specializer:
         """Is more calculated in C than in the ordinary body?"""
         def score(p: _FunctionProver) -> int:
             return sum(
-                isinstance(n, ast.BinOp) and p.kind(n) == "float" and p._is_c(n)
-                for n, _ in p.nodes
+                2 if p._c_function(n) or p._power_in_c(n) else 1 for n, _ in p.nodes
+                if isinstance(n, (ast.BinOp, ast.Call)) and p.kind(n) == "float"
+                and (isinstance(n, ast.BinOp) or p._c_function(n)) and p._is_c(n)
             )
 
         base = _FunctionProver(self.owner, FunctionFacts(self.node, self.facts.qual))

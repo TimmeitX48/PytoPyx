@@ -785,6 +785,20 @@ if _ptp_is_array(a, 'f', 2, -1, False) and _ptp_is_array(b, 'f', 2, -1, False):
 `python tooling/bench.py` compares the speed with CPython and with code typed by
 hand.
 
+### Functions of `math`
+
+`math.sqrt(x)` and `x ** 2` of a C number are calculated in C: `sqrt`, `sin`,
+`cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `sinh`, `cosh`, `tanh`, `exp`,
+`expm1`, `log` (one argument), `log2`, `log10`, `log1p`, `pow`, `fmod`, `fabs`,
+`copysign`, `radians`, `degrees`.
+
+* The result is the same to the last digit, because the function comes from the C
+  library Python uses (`ucrtbase.dll` on Windows).
+* A result that is not finite is left to Python, so `math.sqrt(-1.0)` raises the
+  same exception.
+* `hypot`, `floor`, `ceil` and the other functions are still called through Python.
+* With default annotations `x ** 2` of a `float` local may differ in the last digit.
+
 ### Two modes
 
 | | default (`pytopyx x.py`, `build`) | `--exact` and always in `embed` |
@@ -894,6 +908,7 @@ PytoPyx/
 │   ├── prover.py          # AST pass 1: ProvenTypes (which names may be C types)
 │   ├── arrays.py          # second function bodies for numpy array arguments
 │   ├── dense.py           # bodies without index checks for contiguous arrays
+│   ├── libm.py            # math functions called in C
 │   ├── boxing.py          # keeps Python semantics where C arithmetic differs
 │   ├── inferencer.py      # type heuristics of the Rust backend
 │   ├── generator.py       # AST pass 2: PyxGenerator (emits .pyx source)

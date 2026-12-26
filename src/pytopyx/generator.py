@@ -22,6 +22,7 @@ from typing import Dict, List, Optional, Set
 
 from .arrays import CASTS, SUPPORT
 from .boxing import OBJECT_MARK, Boxer
+from .libm import support as math_support
 from .models import Annotation, TypeInfo
 from .prover import (
     _CTYPE,
@@ -138,7 +139,8 @@ class PyxGenerator:
         }
         for i, modules in plans.items():
             tree.body[i] = self._cimport(tree.body[i], modules)
-        tree = Boxer(self.types).visit(tree)
+        boxer = Boxer(self.types)
+        tree = boxer.visit(tree)
         self._functions_and_classes(tree, "")
         self._imports(tree)
         if unknown:
@@ -149,14 +151,17 @@ class PyxGenerator:
             tree.body.append(ast.If(never, dead, []))
         if self.uncondition_main_guard:
             self._flatten_main_guard(tree)
-        if self._support:
+        support = SUPPORT if self._support else ""
+        if boxer.math:
+            support += ("\n" if support else "") + math_support(boxer.math)
+        if support:
             at = 1 if ast.get_docstring(tree, clean=False) is not None else 0
             while at < len(tree.body) and (
                 isinstance(tree.body[at], ast.ImportFrom)
                 and tree.body[at].module == "__future__"
             ):
                 at += 1
-            tree.body.insert(at, self._line(SUPPORT))
+            tree.body.insert(at, self._line(support))
         ast.fix_missing_locations(tree)
         return f"{DIRECTIVES}\n{self._finish(ast.unparse(tree))}\n"
 

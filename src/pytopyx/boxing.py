@@ -15,9 +15,11 @@ operand into a Python object (``<object>(x)``) so that Python does the work:
 from __future__ import annotations
 
 import ast
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 from .arrays import HELPERS
+from .libm import FLOAT_POWER, MAX_EXPONENT, PREFIX
+from .libm import HELPERS as MATH_HELPERS
 from .prover import (
     _CTYPE,
     INT64,
@@ -57,6 +59,8 @@ class Boxer(ast.NodeTransformer):
     def __init__(self, types: ProvenTypes) -> None:
         self.types = types
         self.facts = _NO_FACTS
+        #: ``math`` functions and powers that are calculated in C.
+        self.math: Set[str] = set()
 
     # -- scopes -------------------------------------------------------------
     def _function(self, node):
@@ -158,6 +162,11 @@ class Boxer(ast.NodeTransformer):
 
     def visit_Call(self, node):
         node = self.generic_visit(node)
+        name = self.types.math_function(node, self.facts.shadow)
+        if name and self.facts is not _NO_FACTS and all(map(self._is_double, node.args)):
+            return self._c_call(name, node.args, node)
+        if isinstance(node.func, ast.Name) and node.func.id in MATH_HELPERS:
+            self.math.add(node.func.id[len(PREFIX):])
         if isinstance(node.func, ast.Name) and len(node.args) >= 2:
             if not any(isinstance(a, ast.Starred) for a in node.args):
                 if node.func.id in _PICKERS:
@@ -167,6 +176,26 @@ class Boxer(ast.NodeTransformer):
                         a if self.ckind(a) == "obj" else boxed(a) for a in node.args
                     ]
         return node
+
+    def _c_call(self, name: str, args: List[ast.expr], node: ast.AST) -> ast.Call:
+        self.math.add(name)
+        return ast.copy_location(
+            ast.Call(ast.Name(PREFIX + name, ast.Load()), args, []), node)
+
+    def _is_double(self, node: ast.expr) -> bool:
+        """A C number that converts to double like in Python."""
+        k = self.ckind(node)
+        if k != "int":
+            return k == "double"
+        r = self._interval(node)
+        return r is not None and max(map(abs, r)) <= MAX_EXACT
+
+    def _power(self, left: ast.expr, right: ast.expr, node: ast.AST) -> Optional[ast.Call]:
+        """``x ** 2`` of a C double, with the result of Python."""
+        n = const_int(right)
+        if self.ckind(left) == "double" and n is not None and 0 <= n <= MAX_EXPONENT:
+            return self._c_call(FLOAT_POWER, [left, ast.Constant(n)], node)
+        return None
 
     def visit_Compare(self, node):
         node = self.generic_visit(node)
@@ -195,6 +224,10 @@ class Boxer(ast.NodeTransformer):
     def visit_BinOp(self, node):
         node = self.generic_visit(node)
         if not self._c_safe(node.left, node.op, node.right):
+            if isinstance(node.op, ast.Pow):
+                power = self._power(node.left, node.right, node)
+                if power is not None:
+                    return power
             # A boxed literal is still a constant to Cython, so box the
             # operand that is not one.
             # For ``**`` Cython looks through a cast on the left side.
@@ -231,7 +264,8 @@ class Boxer(ast.NodeTransformer):
             load = ast.parse(ast.unparse(t), mode="eval").body
             if not self._c_safe(load, node.op, node.value):
                 if isinstance(node.op, ast.Pow):
-                    value = ast.BinOp(load, node.op, boxed(node.value))
+                    value = self._power(load, node.value, node) or ast.BinOp(
+                        load, node.op, boxed(node.value))
                 else:
                     value = ast.BinOp(boxed(load), node.op, node.value)
                 return ast.copy_location(ast.Assign([t], value), node)
@@ -346,6 +380,8 @@ class Boxer(ast.NodeTransformer):
                     return "obj"
                 if f.id in HELPERS:
                     return HELPERS[f.id]
+                if f.id in MATH_HELPERS:
+                    return "double"
                 if f.id in ("min", "max", "abs") and self._interval(node) is not None:
                     if all(self.ckind(a) == "int" for a in node.args):
                         return "int"
@@ -365,7 +401,10 @@ class Boxer(ast.NodeTransformer):
             a, b = self.ckind(node.left), self.ckind(node.right)
             if "obj" in (a, b):
                 return "obj"
-            if isinstance(node.op, ast.Pow) or "?" in (a, b):
+            if isinstance(node.op, ast.Pow):
+                safe = a == "double" and self._c_safe(node.left, node.op, node.right)
+                return "double" if safe else "?"
+            if "?" in (a, b):
                 return "?"
             if "double" in (a, b) or isinstance(node.op, ast.Div):
                 return "double"
