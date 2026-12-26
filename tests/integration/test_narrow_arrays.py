@@ -152,6 +152,12 @@ def index(a, h):
         s += a[h[i]] * 0.5 + a[h[i]] * a[h[i]]
         a[h[i]] = i
     return s
+
+def picked(a, b):
+    for i in range(len(a)):
+        a[i] *= min(b[i], a[i]) + min(b[0], a[i])
+        b[i] = abs(b[i]) * abs(a[i]) - max(a[i], b[i])
+    return a
 '''
 
 
@@ -195,7 +201,8 @@ def calls():
                  "peak", "int_values", "too_far", "is_none"):
         yield name, [(a,) for a in every]
     for name in ("divide", "modulo", "modulo_in_place", "errors", "histogram", "maybe_zero",
-                 "constants", "tagged", "powers", "widen", "index", "big_store", "big_counters"):
+                 "constants", "tagged", "powers", "widen", "index", "big_store", "big_counters",
+                 "picked"):
         yield name, pairs
     yield "wrap", list(itertools.product(g, g, numbers))
     yield "subtract", list(itertools.product([*f, f[0].astype("f8")], g, numbers))
@@ -225,7 +232,7 @@ def test_bodies(modules):
     """The functions above have to run the bodies they are meant for."""
     source = modules[2]
     for name in ("total", "constants", "tagged", "powers", "matmul", "rows", "made",
-                 "threshold", "big_counters", "subtract"):
+                 "threshold", "big_counters", "subtract", "picked"):
         text = re.search(rf"\ndef {name}\(.*?(?=\ndef |\Z)", source, re.S).group()
         assert "const float[:" in text or " float[:" in text, name
         assert "_ptp_is_weak()" in text, name

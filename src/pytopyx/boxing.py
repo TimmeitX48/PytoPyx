@@ -386,6 +386,12 @@ class Boxer(ast.NodeTransformer):
                 if f.id in ("min", "max", "abs") and self._interval(node) is not None:
                     if all(self.ckind(a) == "int" for a in node.args):
                         return "int"
+                if (
+                    f.id in ("min", "max", "abs") and node.args and not node.keywords
+                    and self.types.is_builtin(f.id) and f.id not in self.facts.shadow
+                    and all(self.ckind(a) == "double" for a in node.args)
+                ):
+                    return "double"
                 if f.id in self.types.c_functions or f.id in _C_BUILTINS:
                     return "?"
                 return "obj"

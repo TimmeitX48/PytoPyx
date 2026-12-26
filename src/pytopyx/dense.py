@@ -59,6 +59,12 @@ def _mul(a: Poly, b: Poly) -> Poly:
     return _poly(out)
 
 
+def _remote(conditions: Iterable[Poly]) -> bool:
+    """Is a size of 2**31 - 1 asked for?  An index is known to be smaller than
+    that in small arrays, but it is no use to compare with it."""
+    return any(dict(p).get((), 0) <= -SMALL // 2 for p in conditions)
+
+
 def _holds(p: Poly) -> Optional[FrozenSet[Poly]]:
     """What has to be checked for ``p >= 0``; None if it cannot be so."""
     constant = dict(p).get((), 0)
@@ -184,7 +190,7 @@ class _Proof:
     @staticmethod
     def _cheapest(options) -> Optional[FrozenSet[Poly]]:
         found = [o for o in options if o is not None]
-        return min(found, key=lambda o: (len(o), sorted(o))) if found else None
+        return min(found, key=lambda o: (_remote(o), len(o), sorted(o))) if found else None
 
     def _cover(self, parts: List[List[Bound]], side: int) -> List[Bound]:
         """Bounds that hold for each of several values."""

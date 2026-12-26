@@ -56,6 +56,15 @@ def test_conditions(tmp_path, code, conditions):
         assert " <= " not in out
 
 
+def test_length_is_not_compared_with_a_limit(tmp_path):
+    """Two int arrays: their size bounds the numbers, but not the index."""
+    out = dense(translate(tmp_path, (
+        "def f(a, b):\n    for i in range(len(a)):\n        if a[i] == 3 and b[i] > 2:\n"
+        "            b[i] = i * 100000000\n        b[i] += abs(i - 20)\n        a[i] -= 1\n")))
+    assert "a__d.shape[0] <= b__d.shape[0]" in out
+    assert "2147483647" not in out
+
+
 @pytest.mark.parametrize("code", [
     "    for i in range(len(a)):\n        s += a[i + 1] * 2.0\n",
     "    for i in range(len(a)):\n        s += a[i - 1] * 2.0\n",
