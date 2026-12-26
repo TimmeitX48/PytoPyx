@@ -491,6 +491,8 @@ def test_external_dlls_of_a_wheel(tmp_path):
     assert [r.as_posix() for r, _ in dlls] == ["share/gl/bin/gl.dll"]
     assert [r.as_posix() for r, _ in modules] == ["deps/gl/__init__.py"]
     assert external_dlls([site / "other"]) == ([], [])
+    (info / "RECORD").write_text("deps/gl/__init__.py,,\n")
+    assert external_dlls([site / "deps"]) == ([], [])
 
 
 @pytest.mark.skipif(not (_has_compiler and _cython3), reason="need compiler + Cython")

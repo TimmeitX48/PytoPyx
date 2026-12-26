@@ -153,6 +153,10 @@ def external_dlls(
         if site.name != "site-packages":
             continue
         for dist in importlib.metadata.distributions(path=[str(site)]):
+            # ``dist.files`` looks up every file on disk, which takes seconds.
+            record = dist.read_text("RECORD")
+            if record is not None and "../../share/" not in record.replace("\\", "/"):
+                continue
             files = dist.files or []
             outside = [
                 f for f in files
