@@ -15,6 +15,9 @@ from ..toolkit import (
     _ccache_put,
     _compiler_fingerprint,
     _mingw_import_lib,
+    _needs_openmp,
+    _NO_OPENMP,
+    _STATIC_OPENMP,
     _pxd_digest,
     _cythonize,
     _run_cl,
@@ -276,16 +279,23 @@ def _compile_c_to_obj(
     include_dirs: "Iterable[Path]" = (),
 ) -> None:
     """Compile a single C file to an object file without linking."""
+    openmp = _needs_openmp(c_file)
     if compiler.kind == "gcc":
         cmd = [str(compiler.cc), "-c", "-O2", "-DNDEBUG", "-DMS_WIN64",
                "-I", str(py.include_dir),
                str(c_file), "-o", str(obj_file)]
+        if openmp:
+            cmd.insert(1, "-fopenmp")
         for inc in include_dirs:
             cmd += ["-I", str(inc)]
         result = run_tool(cmd)
         if result.returncode != 0:
             raise CompilerError(f"gcc -c failed:\n{result.stdout}\n{result.stderr}")
     elif compiler.kind == "cl":
+        if openmp:
+            raise CompilerError(
+                "programs with parallel loops need MinGW gcc: those built with MSVC "
+                "would need vcomp140.dll on every computer")
         args = ["/c", "/O2", "/DNDEBUG", f"/I{py.include_dir}"]
         args += [f"/I{inc}" for inc in include_dirs]
         result = _run_cl(compiler.cc, [*args, str(c_file), f"/Fo:{obj_file}"])
@@ -325,10 +335,15 @@ def _link_embed(
         if windowed:
             cmd += ["-mwindows"]
         cmd += [str(o) for o in objects]
+        openmp = any(b"GOMP_parallel" in o.read_bytes() for o in objects)
+        if openmp:
+            cmd += _STATIC_OPENMP
         cmd += ["-L", str(implib.parent), f"-l{py.pyname}", "-o", str(out_exe)]
         result = run_tool(cmd)
         if result.returncode != 0:
-            raise CompilerError(f"gcc link failed:\n{result.stdout}\n{result.stderr}")
+            raise CompilerError(
+                f"gcc link failed:\n{result.stdout}\n{result.stderr}"
+                + (_NO_OPENMP if openmp else ""))
     elif compiler.kind == "cl":
         pylib = py.libs_dir / f"{py.pyname}.lib"
         # The modules export PyInit_*, so the linker also writes an import

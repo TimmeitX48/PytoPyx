@@ -109,6 +109,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="do not rely on `float` annotations: behave exactly like Python "
         "even when an annotated value is really an int",
     )
+    parser.add_argument(
+        "--parallel",
+        action="store_true",
+        help="share loops over numpy arrays among the CPU cores where that "
+        "cannot change the result (compile the C code with OpenMP)",
+    )
     return parser
 
 
@@ -144,6 +150,12 @@ def build_cmd_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="do not rely on `float` annotations: behave exactly like Python "
         "even when an annotated value is really an int",
+    )
+    parser.add_argument(
+        "--parallel",
+        action="store_true",
+        help="share loops over numpy arrays among the CPU cores where that "
+        "cannot change the result",
     )
     parser.add_argument(
         "--no-ccache",
@@ -203,7 +215,7 @@ def _cmd_build(argv: "list[str]") -> int:
     try:
         out = build_pyd(
             args.source, args.out, compiler=compiler, exact=args.exact,
-            cache=not args.no_ccache,
+            parallel=args.parallel, cache=not args.no_ccache,
         )
     except CompilerError as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -490,6 +502,12 @@ def build_embed_parser() -> argparse.ArgumentParser:
         "disables parallelism)",
     )
     parser.add_argument(
+        "--parallel",
+        action="store_true",
+        help="share loops over numpy arrays among the CPU cores where that "
+        "cannot change the result",
+    )
+    parser.add_argument(
         "--no-ccache",
         action="store_true",
         default=False,
@@ -576,6 +594,7 @@ def _cmd_embed(argv: "list[str]") -> int:
             dump_imports=args.dump_imports,
             jobs=args.jobs,
             cache=not args.no_ccache,
+            parallel=args.parallel,
         )
     except CompilerError as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -768,6 +787,7 @@ def main(argv: "list[str] | None" = None) -> int:
         logger=logger,
         enable_cdef_class=not args.no_cdef_class,
         trust_annotations=not args.exact,
+        parallel=args.parallel,
     )
     if args.no_write:
         annotations = translator.translate(source, config=config)

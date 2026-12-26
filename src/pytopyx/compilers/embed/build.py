@@ -209,6 +209,7 @@ def build_embed(
     standalone: bool = True,
     full_python: bool = False,
     add_libs: "Sequence[str]" = (),
+    parallel: bool = False,
 ) -> Path:
     """Translate *sources* and build a standalone application.
 
@@ -255,6 +256,8 @@ def build_embed(
     add_libs : list of str
         Modules or packages to add although no import leads to them: plugins,
         modules imported by a computed name, optional parts of a library.
+    parallel : bool
+        Share loops over arrays among threads where the result cannot change.
     pack_assets : bool
         When True, every *data* directory is packed via the in-process native
         packer (``vpk.dll``) into ``_resources\\<stem>\\<stem>.pak`` (GPAK v4:
@@ -705,7 +708,7 @@ def _build_embed(
         # Reuse a previously translated .pyx when the module source and the
         # translation implementation are unchanged.
         cached = (
-            translate_cached(src, name, vroot, is_main)
+            translate_cached(src, name, vroot, is_main, parallel)
             if cache
             else None
         )
@@ -718,6 +721,7 @@ def _build_embed(
                 uncondition_main_guard=is_main,
                 # An application must behave exactly as it does in Python.
                 trust_annotations=False,
+                parallel=parallel,
             )
             t.translate(src, dest=None)
             _check_reserved(t, src)
@@ -730,7 +734,8 @@ def _build_embed(
             result = t.result_source
             pxds = dict(t.pxd_files)
             if cache:
-                translate_store(src, name, vroot, is_main, result, pxds)
+                translate_store(
+                    src, name, vroot, is_main, result, pxds, parallel)
         if name in embedded_packages:
             # A parent package must already look like a package (have a
             # __path__) while its own __init__ body runs: eager imports

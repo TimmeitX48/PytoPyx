@@ -23,6 +23,9 @@ from .toolkit import (
     _compiler_fingerprint,
     _cythonize,
     _mingw_import_lib,
+    _needs_openmp,
+    _NO_OPENMP,
+    _STATIC_OPENMP,
     _pxd_digest,
     _run_cl,
     _work_dir,
@@ -51,11 +54,13 @@ def build_pyd(
     compiler: "Optional[Compiler]" = None,
     *,
     exact: bool = False,
+    parallel: bool = False,
     cache: bool = True,
 ) -> Path:
     """Compile *source* (.py or .pyx) into ``<out_dir>/<stem>.pyd``.
 
-    ``exact`` ignores ``float`` annotations (see :class:`Translator`).
+    ``exact`` ignores ``float`` annotations and ``parallel`` shares loops among
+    threads (see :class:`Translator`).
     ``cache`` reuses the module built earlier from the same ``.py`` code; a
     ``.pyx`` may include files that are not tracked and is always compiled.
     Returns the path of the freshly built extension module.
@@ -73,7 +78,8 @@ def build_pyd(
     temp_work = False
     if kind == "py":
         # Sibling modules are not compiled along, so they cannot be cimported.
-        t = Translator(cross_module=False, trust_annotations=not exact)
+        t = Translator(
+            cross_module=False, trust_annotations=not exact, parallel=parallel)
         t.translate(src, dest=None)
         _check_reserved(t, src)
         pyx_src = t.result_source
@@ -204,6 +210,7 @@ def _compile_with_gcc(
     compiler: Compiler, c_file: Path, out_pyd: Path, py: PythonEnv
 ) -> None:
     implib = _mingw_import_lib(compiler.cc, py)
+    openmp = _needs_openmp(c_file)
     cmd = [
         str(compiler.cc),
         "-shared",
@@ -212,7 +219,7 @@ def _compile_with_gcc(
         "-D", "NDEBUG",
         "-D", "MS_WIN64",
         "-I", str(py.include_dir),
-        str(c_file),
+        *(("-fopenmp", str(c_file), *_STATIC_OPENMP) if openmp else (str(c_file),)),
         "-L", str(implib.parent),
         f"-l{py.pyname}",
         "-o", str(out_pyd),
@@ -220,7 +227,7 @@ def _compile_with_gcc(
     result = run_tool(cmd)
     if result.returncode != 0:
         raise CompilerError(
-            f"gcc failed:\n{result.stdout}\n{result.stderr}"
+            f"gcc failed:\n{result.stdout}\n{result.stderr}" + (_NO_OPENMP if openmp else "")
         )
 def _compile_with_msvc(
     compiler: Compiler, c_file: Path, out_pyd: Path, py: PythonEnv
@@ -229,7 +236,8 @@ def _compile_with_msvc(
     with _work_dir("pytopyx-cl-") as work:
         # cl and the linker leave .obj, .lib and .exp files behind.
         result = _run_cl(compiler.cc, [
-            "/O2", "/DNDEBUG", "/LD", f"/I{py.include_dir}", str(c_file),
+            "/O2", *(["/openmp"] if _needs_openmp(c_file) else []),
+            "/DNDEBUG", "/LD", f"/I{py.include_dir}", str(c_file),
             str(pylib), f"/Fo:{work / 'module.obj'}", f"/Fe:{out_pyd}",
             "/link", f"/IMPLIB:{work / 'module.lib'}",
         ])

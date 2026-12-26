@@ -24,6 +24,8 @@ from .arrays import CASTS, SUPPORT, SUPPORT4
 from .boxing import OBJECT_MARK, Boxer
 from .libm import support as math_support
 from .models import Annotation, TypeInfo
+from .parallel import Parallelizer, nogil
+from .parallel import support as parallel_support
 from .prover import (
     _CTYPE,
     _CYTHON_TYPE_KEYWORDS,
@@ -90,10 +92,13 @@ class PyxGenerator:
         source_path: "Optional[Path]" = None,
         absolutize_relative: bool = False,
         uncondition_main_guard: bool = False,
+        parallel: bool = False,
     ) -> None:
         self.types = types
         self.logger = logger
         self.enable_cdef_class = enable_cdef_class
+        #: share loops among threads, see :mod:`pytopyx.parallel`.
+        self.parallel = parallel
         self.resolver = resolver
         # Path of the source module being translated; used to resolve relative
         # imports to absolute dotted names in embedded (flattened) builds.
@@ -129,6 +134,8 @@ class PyxGenerator:
         self.pxds = {}
         self._decls = []
         self._support = self._narrow = False
+        self._shared_loops = 0
+        self._parallel_helpers: Set[str] = set()
         self._warn_reserved(tree)
         # Import plans are keyed by the identity of the original nodes.
         unknown = self._unknown_names(tree)
@@ -155,7 +162,11 @@ class PyxGenerator:
         if self._narrow:
             support += SUPPORT4
         if boxer.math:
-            support += ("\n" if support else "") + math_support(boxer.math)
+            math = math_support(boxer.math)
+            support += ("\n" if support else "") + math
+        if self._shared_loops:
+            support = nogil(support) + parallel_support(
+                self._parallel_helpers, math if boxer.math else "")
         if support:
             at = 1 if ast.get_docstring(tree, clean=False) is not None else 0
             while at < len(tree.body) and (
@@ -238,6 +249,8 @@ class PyxGenerator:
             decls.append(self._line(f"cdef {_CTYPE[kind]} {name}{comment}"))
         at = 1 if ast.get_docstring(node, clean=False) is not None else 0
         declared = set(facts.kinds)
+        if self.parallel:
+            decls += self._share_loops(facts)
         for fast in facts.fast_bodies:
             decls += self._fast_body(fast, qual, declared, skip=at)
         self._support |= bool(facts.fast_arrays)
@@ -256,6 +269,23 @@ class PyxGenerator:
             facts.kinds or facts.fast_bodies or facts.object_counters
         ) and self._returns_value(node):
             self.warnings.append(f"function '{qual}': nothing could be typed")
+
+    def _share_loops(self, facts) -> List[ast.stmt]:
+        """Let threads run loops of the bodies without index checks."""
+        shadow = facts.shadow
+        worker = Parallelizer(
+            lambda name: self.types.is_builtin(name) and name not in shadow, self._line)
+        typed = {n: "float" for n, c in facts.typed_args.items() if c == "double"}
+        for fast in facts.fast_bodies:
+            twin = fast.twin
+            if twin is not None:
+                kinds = {**typed, **twin.facts.kinds, **dict.fromkeys(fast.tags, "npi4")}
+                worker.body(twin.node.body, kinds, twin.renamed)
+        if worker.count:
+            self._shared_loops += worker.count
+            self._parallel_helpers |= worker.helpers
+            self._log(f"function '{facts.qual}': {worker.count} parallel loop(s)")
+        return [self._line(d) for d in worker.decls]
 
     def _fast_body(
         self, fast: FastBody, qual: str, declared: Set[str], skip: int
