@@ -47,11 +47,20 @@ def test_plain_program(tmp_path):
         ("import re\nre.compile(r'\\N{DASH}')", {"unicodedata"}),
         ("import json\n'x'.encode('idna')", {"unicodedata"}),
         ("import helper", {"_hashlib"}),
+        ("import ast, traceback", {"unicodedata"}),
     ],
 )
 def test_needed_extension_stays(tmp_path, code, needed):
     kept, _ = analyse(tmp_path, code, helper="import hashlib")
     assert needed <= kept
+
+
+@pytest.mark.skipif(sys.version_info < (3, 14), reason="as_uri() needs no socket")
+@pytest.mark.parametrize(
+    "code", ["import pathlib\npathlib.Path('C:/a').as_uri()", "import dbm"]
+)
+def test_as_uri_keeps_socket(tmp_path, code):
+    assert "_socket" in analyse(tmp_path, code)[0]
 
 
 @pytest.mark.parametrize("name", ["unittest", "tkinter", "pydoc", "doctest"])
@@ -63,7 +72,7 @@ def test_imported_tool_stays(tmp_path, name):
     "line",
     [
         "importlib.import_module(name)", "__import__(name)", "eval(name)",
-        "exec(name)", "breakpoint()", "logging.config.dictConfig(name)",
+        "exec(name)", "breakpoint()", "import timeit", "logging.config.dictConfig(name)",
     ],
 )
 def test_dynamic_import_keeps_everything(tmp_path, line):

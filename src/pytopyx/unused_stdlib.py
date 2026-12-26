@@ -25,14 +25,21 @@ _IGNORED = frozenset({
     ("argparse", "shutil"),  # width of the terminal
     ("tempfile", "shutil"),  # rmtree
     ("zipfile", "shutil"),  # copyfileobj
-    ("pathlib", "urllib.parse"),  # quoting in as_uri()
+    ("importlib._bootstrap_external", "importlib.readers"),
+    ("zipimport", "importlib.readers"),
+    ("pathlib", "shutil"),  # rmtree
+    ("pathlib", "urllib.parse"),  # as_uri(), see _NAMES
+    ("pathlib", "urllib.request"),
     ("pathlib._local", "urllib.parse"),
+    ("pathlib._local", "urllib.request"),
     ("random", "hashlib"),  # only without the built-in sha512
     ("random", "statistics"),  # self-test
     ("subprocess", "select"),  # POSIX
     ("subprocess", "selectors"),
     ("re._parser", "unicodedata"),  # \N{...}, see _TEXT
     ("sre_parse", "unicodedata"),
+    ("traceback", "unicodedata"),  # width of source text, see _PARSERS
+    ("types", "_socket"),  # CapsuleType
 })
 #: imported by library modules when they are run as a program.
 _COMMAND_LINE = "argparse"
@@ -44,7 +51,18 @@ _TOOLS = frozenset(
 )
 
 #: needed at run time without an import statement.
-_IMPLIED = {"socket": ("unicodedata",), "_socket": ("unicodedata",)}
+_IMPLIED = {
+    "socket": ("unicodedata",), "_socket": ("unicodedata",),
+    "importlib.resources": ("importlib.readers",),
+    "dbm": ("urllib.request",),  # dbm.sqlite3 calls as_uri()
+}
+#: name used by the program -> module it makes Python load.
+_NAMES = {
+    "as_uri": "urllib.request", "from_uri": "urllib.request",
+    "CapsuleType": "_socket",
+}
+#: modules with which the program parses Python code of its own.
+_PARSERS = frozenset({"ast", "symtable", "tokenize"})
 #: text in a string constant -> module it makes Python load.
 _TEXT = {
     "idna": "unicodedata", "namereplace": "unicodedata", "\\N{": "unicodedata",
@@ -52,8 +70,13 @@ _TEXT = {
 }
 #: names that can import or compile anything.
 _DYNAMIC = frozenset(
-    "import_module __import__ find_spec exec eval compile runpy pkgutil "
-    "breakpoint help pickle shelve dictConfig fileConfig mock".split()
+    "import_module __import__ find_spec exec eval compile breakpoint help "
+    "dictConfig fileConfig".split()
+)
+#: modules that do so on behalf of the program.
+_DYNAMIC_MODULES = frozenset(
+    "code codeop runpy pkgutil pickle shelve mock timeit profile cProfile "
+    "trace".split()
 )
 #: attributes with such a name are methods of other things.
 _ONLY_AS_NAME = frozenset({"compile", "eval", "exec", "help"})
@@ -110,10 +133,13 @@ def _is_dynamic(tree: ast.AST) -> bool:
             return True
         if isinstance(n, ast.Attribute) and n.attr in _DYNAMIC - _ONLY_AS_NAME:
             return True
-        if isinstance(n, ast.alias) and _DYNAMIC & set(n.name.split(".")):
-            return True
+        if isinstance(n, ast.alias):
+            if (_DYNAMIC | _DYNAMIC_MODULES) & set(n.name.split(".")):
+                return True
         if isinstance(n, ast.ImportFrom) and n.module:
-            if _DYNAMIC & set(n.module.split(".")):
+            if n.module == "types" and any(a.name == "*" for a in n.names):
+                return True
+            if _DYNAMIC_MODULES & set(n.module.split(".")):
                 return True
     return False
 
@@ -151,9 +177,14 @@ def unused_stdlib(
         if _is_dynamic(node.tree):
             return nothing
         todo.append(node.name)
+        if _PARSERS & (node.strict_imports | node.tolerant_imports):
+            todo.append("unicodedata")
         for n in ast.walk(node.tree):
             if isinstance(n, ast.Constant) and isinstance(n.value, str):
                 todo.extend(m for text, m in _TEXT.items() if text in n.value)
+            for field in ("id", "attr", "name"):
+                if getattr(n, field, None) in _NAMES:
+                    todo.append(_NAMES[getattr(n, field)])
 
     reached: Set[str] = set()
     while todo:
