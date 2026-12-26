@@ -17,7 +17,16 @@ from __future__ import annotations
 import ast
 from typing import Dict, List, Optional, Tuple
 
-from .prover import INT64, MAX_EXACT, MAX_LEN, FunctionFacts, FuncNode, ProvenTypes, const_int
+from .arrays import HELPERS
+from .prover import (
+    _CTYPE,
+    INT64,
+    MAX_EXACT,
+    MAX_LEN,
+    FunctionFacts,
+    ProvenTypes,
+    const_int,
+)
 
 #: Marker call, printed as ``<object>(...)`` by the generator.
 OBJECT_MARK = "__ptp_object__"
@@ -52,8 +61,7 @@ class Boxer(ast.NodeTransformer):
         self._defaults(node.args)
         saved, self.facts = self.facts, node._ptp_facts
         node.body = self._stmts(node.body)
-        fast = node._ptp_facts.fast
-        if fast is not None:
+        for fast in node._ptp_facts.fast_bodies:
             self.facts = fast.facts
             fast.node.body = self._stmts(fast.node.body)
         self.facts = saved
@@ -308,9 +316,10 @@ class Boxer(ast.NodeTransformer):
                 type(node.value), "obj"
             )
         if isinstance(node, ast.Name):
-            return {"float": "double", "index": "int"}.get(
-                kinds.get(node.id, ""), "obj"
-            )
+            return {
+                "float": "double", "npf": "double", "real": "double", "num": "double",
+                "index": "int", "npi": "int",
+            }.get(kinds.get(node.id, ""), "obj")
         if isinstance(node, ast.Attribute):
             if self._is_float_attr(node):
                 return "double"
@@ -320,6 +329,8 @@ class Boxer(ast.NodeTransformer):
             if isinstance(f, ast.Name):
                 if f.id == OBJECT_MARK:
                     return "obj"
+                if f.id in HELPERS:
+                    return HELPERS[f.id]
                 if f.id in self.types.c_functions or f.id in _C_BUILTINS:
                     return "?"
                 return "obj"
@@ -349,7 +360,10 @@ class Boxer(ast.NodeTransformer):
         if isinstance(node, ast.Subscript):
             v = node.value
             if isinstance(v, ast.Name) and v.id in kinds:
-                return {"mv1": "double", "mv2": "double"}.get(kinds[v.id], "?")
+                ctype = _CTYPE[kinds[v.id]]
+                if "[" in ctype:
+                    return "double" if "double" in ctype else "int"
+                return "?"
             if isinstance(v, (ast.Constant, ast.JoinedStr)):
                 return "?"
             return "?" if self.ckind(v) == "?" else "obj"

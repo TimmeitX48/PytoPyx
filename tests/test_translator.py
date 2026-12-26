@@ -49,8 +49,12 @@ def test_range_loop(samples_dir):
 
 def test_numpy_memoryview(samples_dir):
     src, _ = run_sample(samples_dir / "numpy_array.py")
-    # Both arrays are returned, so they must stay real ndarrays.
-    assert "double[:" not in src
+    # Both arrays are returned, so they must stay real ndarrays; ``scale``
+    # calculates through views next to them.
+    assert "cdef double[:] result__a" in src
+    assert "result = np.zeros(data.shape[0])" in src
+    assert "return result\n" in src
+    assert "double[:" not in src[src.index("def make_2d"):]
     assert "cdef Py_ssize_t i" in src
 
 

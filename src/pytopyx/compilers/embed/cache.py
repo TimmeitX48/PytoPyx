@@ -49,6 +49,7 @@ _TRANSLATE_IMPL = (
     "translator.py",
     "inferencer.py",
     "prover.py",
+    "arrays.py",
     "boxing.py",
     "generator.py",
     "optimize.py",

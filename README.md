@@ -756,6 +756,27 @@ The result is the same as in Python for all arguments. There is no second body
 for generators, for functions that contain other functions, `lambda` or
 `locals()`, and where it would gain nothing.
 
+### numpy arrays in arguments
+
+A function that goes through the elements of an array in a loop gets a body with
+typed memoryviews. No annotations are needed: `a[i, j]` tells the number of
+dimensions, and the array itself is checked on entry.
+
+```cython
+if _ptp_is_array(a, 'f', 2, -1, False) and _ptp_is_array(b, 'f', 2, -1, False):
+    ...  # double[:, :]
+...      # lists, other types, subclasses of ndarray
+```
+
+* Supported: `float64` and `int64`, one to four dimensions, any strides.
+* Values, their types (`numpy.float64`) and exceptions are the same as in Python.
+  Division by zero gives `inf`, as in numpy. Only numpy's `RuntimeWarning`s are
+  not issued.
+* Slices, method calls and `return a` use the array object itself.
+
+`python tooling/bench.py` compares the speed with CPython and with code typed by
+hand.
+
 ### Two modes
 
 | | default (`pytopyx x.py`, `build`) | `--exact` and always in `embed` |
@@ -863,6 +884,7 @@ PytoPyx/
 │   ├── __init__.py        # public API exports
 │   ├── models.py          # TypeInfo / FunctionInfo / Annotation dataclasses
 │   ├── prover.py          # AST pass 1: ProvenTypes (which names may be C types)
+│   ├── arrays.py          # second function bodies for numpy array arguments
 │   ├── boxing.py          # keeps Python semantics where C arithmetic differs
 │   ├── inferencer.py      # type heuristics of the Rust backend
 │   ├── generator.py       # AST pass 2: PyxGenerator (emits .pyx source)

@@ -31,7 +31,8 @@ converting it at every use costs more than the typed loop saves.
 
 Arguments have no known type, so a function that calculates with them gets a
 second body (:class:`_Specializer`).  It runs when the arguments turn out to be
-exact floats or small ints; any other call takes the ordinary body.
+exact floats or small ints; any other call takes the ordinary body.  Functions
+that calculate with numpy arrays get another one, see :mod:`pytopyx.arrays`.
 """
 
 from __future__ import annotations
@@ -377,6 +378,12 @@ class FunctionFacts:
         self.checked = False
         #: the second body of the function, for arguments of known types.
         self.fast: Optional["FastBody"] = None
+        #: another one, for arguments that are numpy arrays.
+        self.fast_arrays: Optional["FastBody"] = None
+
+    @property
+    def fast_bodies(self) -> List["FastBody"]:
+        return [f for f in (self.fast_arrays, self.fast) if f is not None]
 
 
 class FastBody:
@@ -385,11 +392,13 @@ class FastBody:
     def __init__(self, node: ast.AST, facts: FunctionFacts) -> None:
         self.node = node
         self.facts = facts
-        #: argument -> (C variable, "float", "int" or "number")
+        #: argument -> (C variable, "float", "int", "number" or the test)
         self.checks: Dict[str, Tuple[str, str]] = {}
         #: C variables that the ordinary body does not have -> source name
         self.renamed: Dict[str, str] = {}
         self.falls_through = True
+        #: C ints of :mod:`pytopyx.arrays`.
+        self.tags: List[str] = []
 
 
 class ProvenTypes:
@@ -454,8 +463,11 @@ class ProvenTypes:
                     self.c_functions[f.node.name] = f.returns_float
             if self.c_functions == before:
                 break
+        from .arrays import ArraySpecializer
+
         for f in self._facts:
             f.fast = _Specializer(self, f).build()
+            f.fast_arrays = ArraySpecializer(self, f).build()
         self._publish()
         return self
 
@@ -722,15 +734,15 @@ class ProvenTypes:
                 for n, k in f.kinds.items()
             }
             self.scopes[f.qual] = f.infos
-            if f.fast is not None:
-                cvars = {c for c, _ in f.fast.checks.values()}
-                f.fast.facts.infos = {
+            for fast in f.fast_bodies:
+                cvars = {c for c, _ in fast.checks.values()}
+                fast.facts.infos = {
                     n: TypeInfo(
                         _CTYPE[k],
                         "argument, checked on entry" if n in cvars else _REASON[k],
                         kind="var",
                     )
-                    for n, k in f.fast.facts.kinds.items()
+                    for n, k in fast.facts.kinds.items()
                 }
 
     def is_builtin(self, name: str) -> bool:
@@ -1445,11 +1457,11 @@ class _Specializer:
         self.node = facts.node
         self.base = _FunctionProver(owner, facts)
 
-    def build(self) -> Optional[FastBody]:
+    def _possible(self) -> bool:
         node, facts, base = self.node, self.facts, self.base
-        if (
+        return not (
             not isinstance(node, ast.FunctionDef)
-            or facts.typed_args or facts.as_cpdef or facts.self_name
+            or facts.as_cpdef or facts.self_name
             or base.has_closure or base.is_generator
             or getattr(node, "type_params", None)
             or not all(base._builtin(n) for n in ("type", "int", "float"))
@@ -1460,7 +1472,11 @@ class _Specializer:
                 and n.func.id in _NAMESPACE_CALLS
                 for n, _ in base.nodes
             )
-        ):
+        )
+
+    def build(self) -> Optional[FastBody]:
+        node, base = self.node, self.base
+        if self.facts.typed_args or not self._possible():
             return None
         base._collect()
         a = node.args

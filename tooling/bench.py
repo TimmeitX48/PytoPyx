@@ -61,7 +61,7 @@ def build(pyx: Path, out: Path):
     binary = out / (pyx.stem + sysconfig.get_config_var("EXT_SUFFIX"))
     subprocess.run([sys.executable, "-m", "cython", "-3", str(pyx), "-o", str(c_file)], check=True)
     subprocess.run(
-        [os.environ.get("CC", "cc"), "-shared", "-fPIC", "-O2", "-DNDEBUG",
+        [os.environ.get("CC", "cc"), "-shared", "-fPIC", "-O2", "-DNDEBUG", "-ffp-contract=off",
          f"-I{sysconfig.get_path('include')}", str(c_file), "-o", str(binary), "-lm"],
         check=True,
     )

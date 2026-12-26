@@ -20,6 +20,7 @@ import symtable
 from pathlib import Path
 from typing import Dict, List, Optional, Set
 
+from .arrays import CASTS, SUPPORT
 from .boxing import OBJECT_MARK, Boxer
 from .models import Annotation, TypeInfo
 from .prover import (
@@ -126,6 +127,7 @@ class PyxGenerator:
         self.warnings = []
         self.pxds = {}
         self._decls = []
+        self._support = False
         self._warn_reserved(tree)
         # Import plans are keyed by the identity of the original nodes.
         unknown = self._unknown_names(tree)
@@ -147,6 +149,14 @@ class PyxGenerator:
             tree.body.append(ast.If(never, dead, []))
         if self.uncondition_main_guard:
             self._flatten_main_guard(tree)
+        if self._support:
+            at = 1 if ast.get_docstring(tree, clean=False) is not None else 0
+            while at < len(tree.body) and (
+                isinstance(tree.body[at], ast.ImportFrom)
+                and tree.body[at].module == "__future__"
+            ):
+                at += 1
+            tree.body.insert(at, self._line(SUPPORT))
         ast.fix_missing_locations(tree)
         return f"{DIRECTIVES}\n{self._finish(ast.unparse(tree))}\n"
 
@@ -169,7 +179,9 @@ class PyxGenerator:
         source = re.sub(r"__ptp_line_(\d+)__", slot, source)
         source = re.sub(r"(?:def|class) __ptp_head_(\d+)__", slot, source)
         source = re.sub(r"__ptp_arg_(\d+)__", slot, source)
-        return source.replace(OBJECT_MARK + "(", "<object>(")
+        for mark, cast in {OBJECT_MARK: "<object>", **CASTS}.items():
+            source = source.replace(mark + "(", cast + "(")
+        return source
 
     def _annotate(self, name: str, ctype: str, why: str, scope: str, kind: str) -> str:
         self.annotations.append(Annotation(name, ctype, why, scope, kind))
@@ -218,8 +230,10 @@ class PyxGenerator:
             )
             decls.append(self._line(f"cdef {_CTYPE[kind]} {name}{comment}"))
         at = 1 if ast.get_docstring(node, clean=False) is not None else 0
-        if facts.fast is not None:
-            decls += self._fast_body(facts.fast, qual, skip=at)
+        declared = set(facts.kinds)
+        for fast in facts.fast_bodies:
+            decls += self._fast_body(fast, qual, declared, skip=at)
+        self._support |= facts.fast_arrays is not None
         node.body[at:at] = decls
 
         if facts.as_cpdef:
@@ -231,27 +245,33 @@ class PyxGenerator:
             )
             self._log(f"function '{qual}' emitted as 'cpdef'")
         elif not (
-            facts.kinds or facts.fast or facts.object_counters
+            facts.kinds or facts.fast_bodies or facts.object_counters
         ) and self._returns_value(node):
             self.warnings.append(f"function '{qual}': nothing could be typed")
 
-    def _fast_body(self, fast: FastBody, qual: str, skip: int) -> List[ast.stmt]:
+    def _fast_body(
+        self, fast: FastBody, qual: str, declared: Set[str], skip: int
+    ) -> List[ast.stmt]:
         """Declarations and the ``if`` that runs *fast* when it applies."""
         out: List[ast.stmt] = []
-        for cvar, name in fast.renamed.items():
+        shared = {n: n for n in fast.facts.kinds if n not in declared | set(fast.renamed)}
+        for cvar, name in {**fast.renamed, **shared}.items():
+            declared.add(cvar)
             kind = fast.facts.kinds[cvar]
             comment = self._annotate(
                 name, _CTYPE[kind], fast.facts.infos[cvar].reason, qual,
                 "loop_var" if kind == "index" and name not in fast.checks else "cdef",
             )
             out.append(self._line(f"cdef {_CTYPE[kind]} {cvar}{comment}"))
+        if fast.tags:
+            out.append(self._line(f"cdef int {', '.join(fast.tags)}"))
         small = "type({0}) is int and -%d <= {0} <= %d" % (MAX_EXACT, MAX_EXACT)
         tests = {
             "float": "type({0}) is float",
             "int": small,
             "number": f"(type({{0}}) is float or {small})",
         }
-        test = " and ".join(tests[t].format(n) for n, (_, t) in fast.checks.items())
+        test = " and ".join(tests.get(t, t).format(n) for n, (_, t) in fast.checks.items())
         body = [ast.parse(f"{c} = {n}").body[0] for n, (c, _) in fast.checks.items()]
         body += fast.node.body[skip:]
         if fast.falls_through:
