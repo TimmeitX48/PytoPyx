@@ -150,17 +150,18 @@ class TestVersionAndMarkers:
         assert libsdl._compat_score(own, own, plat) == 150
         assert libsdl._compat_score(own, "abi3", plat) == 140
         assert libsdl._compat_score(own, "none", plat) == 130
-        assert libsdl._compat_score("cp311", "abi3", plat) == 125
+        assert libsdl._compat_score("cp38", "abi3", plat) == 125
+        assert libsdl._compat_score("cp399", "abi3", plat) is None
         assert libsdl._compat_score("py3", "none", "any") == 90
         assert libsdl._compat_score("py3", "none", plat) == 105
-        assert libsdl._compat_score("cp311", "cp311", plat) is None
+        assert libsdl._compat_score("cp38", "cp38", plat) is None
         latin = "win_amd64" if os.name == "nt" else "linux_x86_64"
         unknown = "linux_x86_64" if os.name == "nt" else "win_amd64"
         assert libsdl._compat_score(own, own, latin) == 150
         assert libsdl._compat_score(own, own, unknown) is None
         # multi-tag wheels: cp312-rich python + exact plat beat py3 metawheels
         assert libsdl._compat_score(
-            "cp310.cp311.cp312", "none", "win32.win_amd64"
+            f"cp38.{own}", "none", "win32.win_amd64"
         ) == 130
         # exact platform beats a runnable-but-older one
         other = "win_amd64" if os.name == "nt" and plat == "win_amd64" else latin

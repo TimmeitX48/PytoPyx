@@ -22,7 +22,7 @@ Cython declarations. You can review and adjust the generated code before compili
 
 Unpack the archive and run `pytopyx-gui.exe` or `pytopyx.exe`.
 
-With Python 3.10 or newer you can install the command-line tool from [PyPI](https://pypi.org/project/pytopyx/):
+With Python 3.9 or newer you can install the command-line tool from [PyPI](https://pypi.org/project/pytopyx/):
 
 ```bash
 pip install pytopyx
@@ -30,7 +30,7 @@ pip install pytopyx
 
 ## Quick start
 
-Use Python 3.10+ with a virtual environment activated. The last command translates
+Use Python 3.9+ with a virtual environment activated. The last command translates
 a [sample from this repository](tests/samples/bench/benchmarks.py) into `benchmarks.pyx` in the project root.
 
 ```bash

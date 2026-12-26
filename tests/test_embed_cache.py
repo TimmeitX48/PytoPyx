@@ -159,7 +159,7 @@ def test_baked_impl_digest_fallback_when_sources_unreadable(tmp_path, monkeypatc
     # disk, but the digests frozen into pytopyx._code_hashes stand in for them.
     empty = tmp_path / "nope"
     empty.mkdir()
-    monkeypatch.setattr(cache, "_pkg_root", staticmethod(lambda: empty))
+    monkeypatch.setattr(cache, "_pkg_root", lambda: empty)
     monkeypatch.setattr(
         cache,
         "_baked_code_hashes",
@@ -178,7 +178,7 @@ def test_baked_impl_digest_fallback_when_sources_unreadable(tmp_path, monkeypatc
 def test_baked_impl_digest_none_without_baked_module(tmp_path, monkeypatch):
     empty = tmp_path / "nope"
     empty.mkdir()
-    monkeypatch.setattr(cache, "_pkg_root", staticmethod(lambda: empty))
+    monkeypatch.setattr(cache, "_pkg_root", lambda: empty)
     monkeypatch.setattr(cache, "_baked_code_hashes", None)
     assert cache.translate_impl_digest() is None
     assert cache.graph_impl_digest() is None

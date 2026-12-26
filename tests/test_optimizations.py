@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import sys
+
 import pytest
 
 from pytopyx.translator import Translator
@@ -36,6 +38,7 @@ class TestConstantFolding:
     def test_folded_float_is_typed(self, translate):
         assert "cdef double x" in translate("def f():\n    x = 3 / 2\n    return x\n")
 
+    @pytest.mark.skipif(sys.version_info < (3, 10), reason="match")
     def test_patterns_are_not_expressions(self, translate):
         code = "match x:\n    case 1 + 2j:\n        pass\n    case -1:\n        pass"
         assert translate(code).startswith("match x:\n    case 1 + 2j:")

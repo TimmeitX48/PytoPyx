@@ -86,10 +86,10 @@ _TOLERANT_ANTI_BLOAT = {
 }
 
 # stdlib dotted names that are runtime aliases to real modules and therefore
-# have no ``<pkg>/<sub>.py`` file on disk (e.g. ``os.path`` is ``ntpath`` /
-# ``posixpath`` injected by ``os``).  These are always available and never an
-# auto-collection error.
-_STDLIB_ALIASES = {"os.path"}
+# have no ``<pkg>/<sub>.py`` file on disk: ``os.path`` is ``ntpath`` /
+# ``posixpath`` injected by ``os``, ``collections.abc`` lost its file in 3.14.
+# These are always available and never an auto-collection error.
+_STDLIB_ALIASES = {"os.path", "collections.abc"}
 
 _host_site_cache: "dict[tuple, list]" = {}
 

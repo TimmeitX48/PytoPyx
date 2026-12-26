@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "pytopyx"
 description = "Python to Cython converter with automatic type inference. Builds .pyx, .pyd, standalone .exe files and installers on Windows."
-requires-python = ">=3.10"
+requires-python = ">=3.9"
 authors = [{ name = "TimmeitX48" }]
 readme = "docs/pypi.md"
 license = "MIT"
@@ -17,6 +17,7 @@ classifiers = [
     "Intended Audience :: Developers",
     "Operating System :: Microsoft :: Windows",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",

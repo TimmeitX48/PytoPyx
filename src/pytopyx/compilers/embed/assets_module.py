@@ -88,8 +88,23 @@ def patch_files():
     root = _os.path.normcase(exe_dir) + _os.sep
     vroot = _os.path.normcase(_VROOT)
     real_open, real_stat, real_listdir = _io.open, _os.stat, _os.listdir
-    real_isfile, real_isdir = _os.path.isfile, _os.path.isdir
-    real_exists = _os.path.exists
+
+    # Before Python 3.12 os.path.exists() and the like call os.stat(), which
+    # is replaced below.
+    def real_mode(path):
+        try:
+            return real_stat(path).st_mode
+        except (OSError, ValueError):
+            return 0
+
+    def real_isfile(path):
+        return stat.S_ISREG(real_mode(path))
+
+    def real_isdir(path):
+        return stat.S_ISDIR(real_mode(path))
+
+    def real_exists(path):
+        return real_mode(path) != 0
 
     def locate(path):
         """(path on disk, name in the archives or None)"""
@@ -174,6 +189,13 @@ def patch_files():
     _os.path.isfile = isfile
     _os.path.isdir = isdir
     _os.path.exists = exists
+    # pathlib keeps its own references to these functions up to Python 3.10.
+    accessor = getattr(_pathlib, '_normal_accessor', None)
+    if accessor is not None:
+        accessor.stat = stat_
+        accessor.listdir = listdir
+        if getattr(accessor, 'open', None) is real_open:
+            accessor.open = open
 '''
 
 

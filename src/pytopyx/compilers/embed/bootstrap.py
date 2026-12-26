@@ -42,7 +42,8 @@ except SystemExit as exc:
     raise
 except Exception as exc:
     import traceback
-    _show_error(''.join(traceback.format_exception(exc)))
+    _show_error(''.join(traceback.format_exception(
+        type(exc), exc, exc.__traceback__)))
     raise
 '''
 

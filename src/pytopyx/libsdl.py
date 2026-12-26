@@ -339,7 +339,8 @@ def _pair_score(py: str, abi: str):
         score = 120  # cp312-abi3
     elif py == own and abi == "none":
         score = 110  # cp312-none
-    elif py != own and re.fullmatch(r"cp\d{2,3}", py) and abi == "abi3":
+    elif abi == "abi3" and re.fullmatch(r"cp3\d+", py) and (
+            int(py[3:]) < int(own[3:])):
         score = 105  # older stable-ABI wheels run on newer interpreters
     elif py == "py3" and abi == "none":
         score = 85  # py3-none

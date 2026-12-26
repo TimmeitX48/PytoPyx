@@ -48,6 +48,11 @@ _CYTHON_TYPE_KEYWORDS: frozenset = frozenset(
 )
 
 FuncNode = (ast.FunctionDef, ast.AsyncFunctionDef)
+# ``match`` appeared in Python 3.10; on 3.9 these are empty and never match.
+_Match = (ast.Match,) if hasattr(ast, "Match") else ()
+_MatchCase = (ast.match_case,) if hasattr(ast, "Match") else ()
+_MatchName = (ast.MatchAs, ast.MatchStar) if hasattr(ast, "Match") else ()
+_MatchMapping = (ast.MatchMapping,) if hasattr(ast, "Match") else ()
 _Comprehension = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 
 INT64 = 2**63 - 1
@@ -319,7 +324,7 @@ class _Flow:
                 if out is not None:
                     out = out | fin
             return out
-        if isinstance(s, ast.Match):
+        if isinstance(s, _Match):
             self._expr(s.subject, have)
             for case in s.cases:
                 self._expr(case.pattern, have)
@@ -442,7 +447,7 @@ class ProvenTypes:
                         bind(a.asname or a.name.split(".")[0])
             elif isinstance(node, ast.ExceptHandler) and node.name:
                 bind(node.name)
-            elif isinstance(node, (ast.MatchAs, ast.MatchStar)) and node.name:
+            elif isinstance(node, _MatchName) and node.name:
                 bind(node.name)
         for node in ast.walk(tree):
             if isinstance(node, ast.Global):
@@ -632,7 +637,7 @@ class ProvenTypes:
                 )
             else:
                 for child in ast.iter_child_nodes(stmt):
-                    if isinstance(child, (ast.stmt, ast.ExceptHandler, ast.match_case)):
+                    if isinstance(child, (ast.stmt, ast.ExceptHandler) + _MatchCase):
                         self._walk(
                             [child], prefix, cls, outer, nested=nested, top=False
                         )
@@ -749,9 +754,9 @@ class _FunctionProver:
                     self._bind(a.asname or a.name.split(".")[0], None)
             elif isinstance(n, ast.ExceptHandler) and n.name:
                 self._bind(n.name, None)
-            elif isinstance(n, (ast.MatchAs, ast.MatchStar)) and n.name:
+            elif isinstance(n, _MatchName) and n.name:
                 self._bind(n.name, None)
-            elif isinstance(n, ast.MatchMapping) and n.rest:
+            elif isinstance(n, _MatchMapping) and n.rest:
                 self._bind(n.rest, None)
             elif isinstance(n, (ast.Global, ast.Nonlocal)):
                 for name in n.names:

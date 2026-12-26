@@ -9,6 +9,8 @@ type of the raised exception.  Add a function to ``SOURCE`` and a call to
 from __future__ import annotations
 
 import importlib.util
+import re
+import sys
 
 import pytest
 
@@ -204,6 +206,12 @@ CALLS = [
     ("matcher", None), ("groups",), ("fmt", {"a": "x"}), ("physics", 1000), ("physics", 0),
     ("strings", "héllo"),
 ]
+
+# Functions whose syntax the running Python does not know yet.
+for _name, _version in (("matcher", (3, 10)), ("groups", (3, 11))):
+    if sys.version_info < _version:
+        SOURCE = re.sub(rf"def {_name}\(.*?\n\n", "", SOURCE, flags=re.S)
+        CALLS = [call for call in CALLS if call[0] != _name]
 
 
 def load(name, path):

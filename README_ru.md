@@ -22,7 +22,7 @@ PytoPyx анализирует синтаксическое дерево Python 
 
 Распакуйте архив и запустите `pytopyx-gui.exe` или `pytopyx.exe`.
 
-Если есть Python 3.10 или новее, программу для командной строки можно установить из [PyPI](https://pypi.org/project/pytopyx/):
+Если есть Python 3.9 или новее, программу для командной строки можно установить из [PyPI](https://pypi.org/project/pytopyx/):
 
 ```bash
 pip install pytopyx
@@ -30,7 +30,7 @@ pip install pytopyx
 
 ## Быстрый старт
 
-Используйте Python 3.10+ и активируйте виртуальное окружение. Последняя команда
+Используйте Python 3.9+ и активируйте виртуальное окружение. Последняя команда
 создаст `benchmarks.pyx` в корне проекта из [готового примера](tests/samples/bench/benchmarks.py).
 
 ```bash

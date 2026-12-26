@@ -60,6 +60,8 @@ SAMPLES_TO_COMPILE = [
 
 @pytest.mark.parametrize("sample", SAMPLES_TO_COMPILE)
 def test_sample_compiles_with_cython(sample, tmp_path):
+    if "match x:" in (SAMPLES / sample).read_text(encoding="utf-8") and sys.version_info < (3, 10):
+        pytest.skip("match")
     t = Translator()
     t.translate(SAMPLES / sample)
     assert cythonize_ok(t.result_source, tmp_path, pxds=t.pxd_files), (
