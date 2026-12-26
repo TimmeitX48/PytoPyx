@@ -30,6 +30,7 @@ import ast
 import copy
 from typing import Dict, List, Optional, Set, Tuple
 
+from .dense import make_twin, prove
 from .prover import (
     _CTYPE,
     _MATH_FLOAT,
@@ -57,6 +58,7 @@ HELPERS = {
 
 #: Printed once at the top of a module that needs it.
 SUPPORT = '''\
+cimport cython as _ptp_cython
 cdef extern from *:
     """
     #include <math.h>
@@ -119,6 +121,10 @@ cdef bint _ptp_is_small(object a) except -1:
             return False
     return True
 
+cdef bint _ptp_is_dense(object a) except -1:
+    """Is *a* contiguous (and not huge)?"""
+    return a.flags.c_contiguous and _ptp_is_small(a)
+
 cdef double _ptp_fdiv(double a, double b, int tag) except? -1:
     """Division of numbers that are numpy's only if *tag* is 1."""
     if b == 0 and tag != 1:
@@ -145,6 +151,8 @@ for _n in range(1, MAX_NDIM + 1):
             _VIEWS[_k] = _e, _n
             _CTYPE[_k] = f"{_const}{_c}[{', '.join(':' * _n)}]"
             _REASON[_k] = f"{_n}-D {'float64' if _e == 'f' else 'int64'} array"
+            _CTYPE["d" + _k] = _CTYPE[_k][:-2] + "::1]"
+            _REASON["d" + _k] = "contiguous " + _REASON[_k]
 _CTYPE.update(npf="double", real="double", num="double", npi="long long")
 _REASON.update(
     npf="every assigned value is a numpy float64",
@@ -315,11 +323,19 @@ class _ArrayProver(_FunctionProver):
 
     def _repeatable(self, node: ast.Subscript) -> bool:
         """May the index be evaluated twice?"""
-        return not any(
-            isinstance(n, (ast.Call, ast.NamedExpr, ast.Attribute, ast.Await))
-            or isinstance(n, ast.Subscript) and self.kind(n) not in _NP
-            for p in _subscript_parts(node) for n in ast.walk(p)
-        )
+        def pure(n: ast.AST) -> bool:
+            if isinstance(n, ast.Call):
+                return isinstance(n.func, ast.Name) and self._builtin(n.func.id) and (
+                    n.func.id in ("len", "min", "max", "abs")
+                    and self.bounds_of(n) is not None
+                )
+            if isinstance(n, ast.Attribute):
+                return n.attr == "shape" and self.kind(n.value) in _VIEWS
+            if isinstance(n, ast.Subscript):
+                return self.kind(n) in _NP or self._shape_of_buffer(n)
+            return not isinstance(n, (ast.NamedExpr, ast.Await))
+
+        return all(pure(n) for p in _subscript_parts(node) for n in ast.walk(p))
 
     def _full_index(self, node: ast.Subscript, ndim: int) -> bool:
         parts = _subscript_parts(node)
@@ -749,6 +765,9 @@ class ArraySpecializer(_Specializer):
         exact.update({n: prover.env[n] for n in views})
         prover = self._prove_with(body, checked, exact, opaque)
         facts = prover.facts
+        ints = {n: cname[n] for n, k in wanted.items() if k == "index"}
+        ints.update({c: c for c in ints.values()})
+        conditions = prove(prover, ints, {n: cname[n] for n in arrays})
         lost = {n for n in cname if cname[n] not in facts.kinds}
         lost |= {n for n in cview if cview[n] not in facts.kinds}
         if lost:
@@ -798,6 +817,8 @@ class ArraySpecializer(_Specializer):
         if lower.gain < 10 or lower.gain <= 2 * lower.loss:
             return None
         fast.tags = sorted(lower.live)
+        if conditions is not None:
+            make_twin(fast, conditions, unique)
         return fast
 
     @staticmethod
@@ -1198,7 +1219,12 @@ class _Lower:
         if isinstance(t, ast.Name) and t.id in self.tags:
             tags = [(t, self.tag(ast.BinOp(load, s.op, s.value)))]
         self.gain += self.weight
-        if k != "npi" and isinstance(s.op, (ast.Add, ast.Sub, ast.Mult)):
+        # C looks at ``a[i]`` last, which shows if both sides raise.
+        ordered = isinstance(t, ast.Name) or not self.p._repeatable(t) or not any(
+            isinstance(n, (ast.Subscript, ast.Div, ast.FloorDiv, ast.Mod))
+            for n in ast.walk(s.value)
+        )
+        if k != "npi" and isinstance(s.op, (ast.Add, ast.Sub, ast.Mult)) and ordered:
             s.value = self.expr(s.value, "c")
             s.target = self._target(t)
             return [s, *self._set_tags(tags)]

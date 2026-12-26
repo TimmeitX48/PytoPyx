@@ -64,7 +64,7 @@ class Boxer(ast.NodeTransformer):
         self._defaults(node.args)
         saved, self.facts = self.facts, node._ptp_facts
         node.body = self._stmts(node.body)
-        for fast in node._ptp_facts.fast_bodies:
+        for fast in node._ptp_facts.all_bodies:
             self.facts = fast.facts
             fast.node.body = self._stmts(fast.node.body)
         self.facts = saved

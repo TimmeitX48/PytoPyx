@@ -255,11 +255,14 @@ class PyxGenerator:
         """Declarations and the ``if`` that runs *fast* when it applies."""
         out: List[ast.stmt] = []
         shared = {n: n for n in fast.facts.kinds if n not in declared | set(fast.renamed)}
-        for cvar, name in {**fast.renamed, **shared}.items():
+        names = [(fast, *item) for item in {**fast.renamed, **shared}.items()]
+        if fast.twin is not None:
+            names += [(fast.twin, *item) for item in fast.twin.renamed.items()]
+        for body, cvar, name in names:
             declared.add(cvar)
-            kind = fast.facts.kinds[cvar]
+            kind = body.facts.kinds[cvar]
             comment = self._annotate(
-                name, _CTYPE[kind], fast.facts.infos[cvar].reason, qual,
+                name, _CTYPE[kind], body.facts.infos[cvar].reason, qual,
                 "loop_var" if kind == "index" and name not in fast.checks else "cdef",
             )
             out.append(self._line(f"cdef {_CTYPE[kind]} {cvar}{comment}"))
@@ -271,13 +274,28 @@ class PyxGenerator:
             "int": small,
             "number": f"(type({{0}}) is float or {small})",
         }
-        test = " and ".join(tests.get(t, t).format(n) for n, (_, t) in fast.checks.items())
-        body = [ast.parse(f"{c} = {n}").body[0] for n, (c, _) in fast.checks.items()]
-        body += fast.node.body[skip:]
+        whole = " and ".join(tests.get(t, t).format(n) for n, (_, t) in fast.checks.items())
+        body = self._checked_body(fast, skip)
+        if fast.twin is not None:
+            test = " and ".join(t.format(n) for n, (_, t) in fast.twin.checks.items() if t)
+            inner = self._checked_body(fast.twin, skip)
+            body.insert(0, self._if(test, inner))
+        out.append(self._if(whole, body))
+        return out
+
+    @staticmethod
+    def _if(test: str, body: List[ast.stmt]) -> ast.If:
+        return ast.If(ast.parse(test, mode="eval").body, body, [])
+
+    def _checked_body(self, fast: FastBody, skip: int) -> List[ast.stmt]:
+        """*fast* with its C copies of the arguments."""
+        copies = [ast.parse(f"{c} = {n}").body[0] for n, (c, _) in fast.checks.items()]
+        body = fast.node.body[skip:]
         if fast.falls_through:
             body.append(ast.Return(None))
-        out.append(ast.If(ast.parse(test, mode="eval").body, body, []))
-        return out
+        if fast.conditions:
+            body = [self._if(" and ".join(fast.conditions), body)]
+        return copies + body
 
     @staticmethod
     def _returns_value(node) -> bool:

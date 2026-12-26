@@ -777,6 +777,9 @@ if _ptp_is_array(a, 'f', 2, -1, False) and _ptp_is_array(b, 'f', 2, -1, False):
   not issued.
 * `a[y * w + x]` is calculated in C. The body then also requires dimensions and
   int arguments below 2^31.
+* Contiguous arrays (`double[:, ::1]`) get one more body without index checks. It
+  runs if the conditions found in the loops hold on entry, such as
+  `n <= a.shape[0]`. Otherwise every index is checked, as in Python.
 * Slices, method calls and `return a` use the array object itself.
 
 `python tooling/bench.py` compares the speed with CPython and with code typed by
@@ -890,6 +893,7 @@ PytoPyx/
 │   ├── models.py          # TypeInfo / FunctionInfo / Annotation dataclasses
 │   ├── prover.py          # AST pass 1: ProvenTypes (which names may be C types)
 │   ├── arrays.py          # second function bodies for numpy array arguments
+│   ├── dense.py           # bodies without index checks for contiguous arrays
 │   ├── boxing.py          # keeps Python semantics where C arithmetic differs
 │   ├── inferencer.py      # type heuristics of the Rust backend
 │   ├── generator.py       # AST pass 2: PyxGenerator (emits .pyx source)

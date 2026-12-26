@@ -439,6 +439,11 @@ class FunctionFacts:
     def fast_bodies(self) -> List["FastBody"]:
         return [f for f in (self.fast_arrays, self.fast) if f is not None]
 
+    @property
+    def all_bodies(self) -> List["FastBody"]:
+        twins = [f.twin for f in self.fast_bodies if f.twin is not None]
+        return [*self.fast_bodies, *twins]
+
 
 class FastBody:
     """A copy of a function's body that runs if its arguments pass a check."""
@@ -453,6 +458,10 @@ class FastBody:
         self.falls_through = True
         #: C ints of :mod:`pytopyx.arrays`.
         self.tags: List[str] = []
+        #: the same without index checks, if *conditions* hold on entry,
+        #: see :mod:`pytopyx.dense`.
+        self.twin: Optional["FastBody"] = None
+        self.conditions: List[str] = []
 
 
 class ProvenTypes:
@@ -788,7 +797,7 @@ class ProvenTypes:
                 for n, k in f.kinds.items()
             }
             self.scopes[f.qual] = f.infos
-            for fast in f.fast_bodies:
+            for fast in f.all_bodies:
                 cvars = {c for c, _ in fast.checks.values()}
                 fast.facts.infos = {
                     n: TypeInfo(

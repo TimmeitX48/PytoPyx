@@ -50,6 +50,7 @@ _TRANSLATE_IMPL = (
     "inferencer.py",
     "prover.py",
     "arrays.py",
+    "dense.py",
     "boxing.py",
     "generator.py",
     "optimize.py",
