@@ -610,10 +610,60 @@ def test_window_texts_exist_in_both_languages():
     src = REPO / "gui" / "native" / "frontend" / "src"
     table = (src / "texts.js").read_text(encoding="utf-8")
     defined = set(re.findall(r"^  (\w+): \[", table, re.M))
-    used = {"mode_" + m for m in ("dir", "setup", "pyd", "pyx")}
+    used = {"mode_" + m for m in ("dir", "setup", "pyd", "pyx", "obfuscate")}
+    used.update({"obf_basic", "obf_strings", "obf_full", "obf_start", "start", "main", "obf_source"})
     for page in [*src.glob("*.svelte"), src / "files.js"]:
         used |= set(re.findall(r"""\bt\("(\w+)"[,)]""", page.read_text(encoding="utf-8")))
     assert used == defined
+
+
+@pytest.mark.parametrize("mode", ["pyd", "dir", "setup", "pyx"])
+def test_build_obfuscation_option(tmp_path, monkeypatch, mode):
+    import queue
+    from pytopyx import compilers
+    from pytopyx_gui import backend
+    from pytopyx_gui.app import _command_text
+    from pytopyx_gui.settings import BuildSettings
+    from types import SimpleNamespace
+
+    source = str(tmp_path / "app.py")
+    s = BuildSettings(main=source, sources=[source], mode=mode, out=str(tmp_path))
+    assert not s.to_kwargs()["obfuscate"]
+    s.obfuscate = True
+    expected = mode != "pyx"
+    assert s.to_kwargs()["obfuscate"] == expected
+    assert ("--obfuscate" in _command_text(s, s.out)) == expected
+    if not expected:
+        return
+    monkeypatch.setattr(backend, "resolve_compiler", lambda *args: SimpleNamespace(name="gcc", cc="gcc"))
+    received = {}
+
+    def compile_app(*args, **kwargs):
+        received.update(kwargs)
+        return tmp_path / "result"
+
+    monkeypatch.setattr(compilers, "build_pyd" if mode == "pyd" else "build_embed", compile_app)
+    backend.BuildWorker(s.to_kwargs(), queue.Queue()).run()
+    assert received["obfuscate"] is True
+
+
+def test_obfuscation_worker(tmp_path):
+    import queue
+    from pytopyx_gui.app import _command_text
+    from pytopyx_gui.backend import BuildWorker
+    from pytopyx_gui.settings import BuildSettings
+
+    source = tmp_path / "demo.py"
+    source.write_text("def greet():\n    message = 'hello'\n    return message\n")
+    dest = tmp_path / "out"
+    settings = BuildSettings(main=str(source), mode="obfuscate", out=str(dest),
+                             obf_level="strings", obf_check=False, obf_keep="greet")
+    command = _command_text(settings, str(dest))
+    assert "obfuscate" in command and "--level strings" in command and "--no-test" in command
+    events = queue.Queue()
+    BuildWorker(settings.to_kwargs(), events).run()
+    assert list(events.queue)[-1] == ("done", str(dest))
+    assert "hello" not in (dest / source.name).read_text()
 
 
 def test_repeat_translation(tmp_path):

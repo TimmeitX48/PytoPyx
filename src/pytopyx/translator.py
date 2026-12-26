@@ -153,6 +153,8 @@ class Translator:
         source: "str | Path",
         dest: "str | Path | None" = None,
         config: "Config | None" = None,
+        *,
+        source_text: "str | None" = None,
     ) -> List[Annotation]:
         """Translate *source* to *dest*; return a list of applied annotations.
 
@@ -161,7 +163,9 @@ class Translator:
         Cython prelude declarations (``cdef extern`` / ``cimport``).
         """
         source = Path(source)
-        tree = self._parse(source)
+        # Keep the real path for resolving imports even when a build supplies
+        # transformed source in memory.
+        tree = self._parse(source) if source_text is None else ast.parse(source_text, str(source))
         self._log(f"parsed {source} ({len(tree.body)} top-level statements)")
 
         self.inferencer = self._new_inferencer()

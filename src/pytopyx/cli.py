@@ -51,6 +51,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         prog="pytopyx",
         description="Translate a plain Python file into an optimized Cython "
         "(.pyx) file with inferred type annotations.",
+        epilog="For Python source obfuscation run pytopyx obfuscate --help.",
     )
     _add_version(parser)
     parser.add_argument("source", metavar="INPUT.py", help="input Python source file")
@@ -120,6 +121,8 @@ def build_cmd_parser() -> argparse.ArgumentParser:
     )
     _add_version(parser)
     parser.add_argument("source", metavar="INPUT", help="input .py or .pyx file")
+    parser.add_argument("--obfuscate", action="store_true",
+                        help="rename internal Python names and mask strings before Cython")
     parser.add_argument(
         "-o",
         "--out",
@@ -203,6 +206,7 @@ def _cmd_build(argv: "list[str]") -> int:
     try:
         out = build_pyd(
             args.source, args.out, compiler=compiler, exact=args.exact,
+            obfuscate=args.obfuscate,
             cache=not args.no_ccache,
         )
     except CompilerError as exc:
@@ -266,6 +270,8 @@ def build_embed_parser() -> argparse.ArgumentParser:
         prog="pytopyx embed",
         description="Build a standalone executable with embedded Cython modules.",
     )
+    parser.add_argument("--obfuscate", action="store_true",
+                        help="rename internal Python names and mask strings before Cython")
     _add_version(parser)
     parser.add_argument(
         "sources",
@@ -549,6 +555,7 @@ def _cmd_embed(argv: "list[str]") -> int:
     try:
         out = build_embed(
             sources=args.sources,
+            obfuscate=args.obfuscate,
             out_dir=args.out,
             compiler=compiler,
             main_module=args.main,
@@ -734,6 +741,10 @@ def main(argv: "list[str] | None" = None) -> int:
         return _cmd_gui(args_list[1:])
     if args_list and args_list[0] == "clean-temp":
         return _cmd_clean_temp(args_list[1:])
+    if args_list[:1] == ["obfuscate"] or any(
+            a in ("--level", "-o", "--output") or a.startswith("--level=") for a in args_list):
+        from .obfuscate import main as obfuscate_main
+        return obfuscate_main(args_list[1:] if args_list[0] == "obfuscate" else args_list)
     args = build_arg_parser().parse_args(args_list)
 
     source = Path(args.source)

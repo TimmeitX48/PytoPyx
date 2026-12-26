@@ -183,7 +183,17 @@ class BuildWorker(threading.Thread):
 
         mode = self._kwargs.get("mode", "dir")
         exact = bool(self._kwargs.pop("exact", False))
-        if mode == "pyx":  # the only target that needs no compiler
+        if mode == "obfuscate":
+            from pytopyx.obfuscate import obfuscate
+
+            def progress(phase, i, n):
+                self._on_progress(dict(phase=phase, i=i, n=n))
+
+            self._run_simple(lambda: obfuscate(
+                self._main_file(), self._kwargs["out_dir"], progress=progress,
+                **self._kwargs["options"]))
+            return
+        if mode == "pyx":
             self._run_simple(lambda: self._translate(exact))
             return
         self._emit(("status", tr("find_compiler")))
@@ -203,7 +213,7 @@ class BuildWorker(threading.Thread):
             self._emit(("phase", "compile", None, None))
             self._run_simple(lambda: build_pyd(
                 self._main_file(), self._kwargs["out_dir"], compiler,
-                exact=exact))
+                exact=exact, obfuscate=self._kwargs.get("obfuscate", False)))
             return
         cap = _Capture(self._emit)
         try:
@@ -249,6 +259,8 @@ class BuildWorker(threading.Thread):
         try:
             with contextlib.redirect_stdout(cap), contextlib.redirect_stderr(cap):
                 out_path = job()
+        except BuildCancelled:
+            raise
         except Exception as exc:
             self._emit(("error", str(exc)))
             return

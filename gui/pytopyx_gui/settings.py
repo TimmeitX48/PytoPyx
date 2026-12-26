@@ -30,7 +30,13 @@ class BuildSettings:
     out: str = "dist"
     exe_name: "str | None" = None
     windowed: bool = False
-    mode: str = "dir"  # "dir" / "setup" (an exe), "pyd" or "pyx"
+    mode: str = "dir"
+    obf_level: str = "basic"
+    obfuscate: bool = False
+    obf_strip: bool = False
+    obf_public: bool = False
+    obf_check: bool = True
+    obf_keep: str = ""
     auto: bool = True
     autodownload: bool = False
     data: "list[str]" = field(default_factory=list)
@@ -118,11 +124,17 @@ class BuildSettings:
 
     def to_kwargs(self) -> dict:
         """Keyword arguments accepted by ``pytopyx.compilers.build_embed``."""
+        if self.mode == "obfuscate":
+            return dict(mode=self.mode, main_module=self.main, out_dir=self.out,
+                        options=dict(level=self.obf_level, strip=self.obf_strip,
+                                     check=self.obf_check, rename_public=self.obf_public,
+                                     whitelist=[s.strip() for s in self.obf_keep.split(",")]))
         return {
             "sources": list(self.sources),
             "out_dir": self.out,
             "main_module": self.main,
             "mode": self.mode,
+            "obfuscate": self.obfuscate and self.mode in ("pyd", "dir", "setup"),
             "auto": self.auto,
             "autodownload": self.autodownload,
             "data": list(self.data),

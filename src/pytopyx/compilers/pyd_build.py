@@ -52,6 +52,7 @@ def build_pyd(
     *,
     exact: bool = False,
     cache: bool = True,
+    obfuscate: bool = False,
 ) -> Path:
     """Compile *source* (.py or .pyx) into ``<out_dir>/<stem>.pyd``.
 
@@ -74,7 +75,17 @@ def build_pyd(
     if kind == "py":
         # Sibling modules are not compiled along, so they cannot be cimported.
         t = Translator(cross_module=False, trust_annotations=not exact)
-        t.translate(src, dest=None)
+        if obfuscate:
+            from ..obfuscation import build_sources
+            try:
+                text = build_sources({stem: src})[stem]
+            except KeyError as exc:
+                raise CompilerError(f"Cannot obfuscate vendor source: {src}") from exc
+            except (ValueError, SyntaxError, OSError) as exc:
+                raise CompilerError(f"Obfuscation failed: {exc}") from exc
+            t.translate(src, dest=None, source_text=text)
+        else:
+            t.translate(src, dest=None)
         _check_reserved(t, src)
         pyx_src = t.result_source
         work = Path(tempfile.mkdtemp(prefix="pytopyx-build-"))
@@ -83,6 +94,8 @@ def build_pyd(
         pyx.write_text(pyx_src, encoding="utf-8")
         _write_pxd_deps(work, t.pxd_files)
     elif kind == "pyx":
+        if obfuscate:
+            raise CompilerError("--obfuscate requires Python source (.py)")
         pyx = src.resolve()
         work = pyx.parent
     else:

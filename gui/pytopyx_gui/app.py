@@ -51,6 +51,10 @@ def _phase_progress(phase: str, i: "int | None", n: "int | None") -> None:
             end_frac = slice_frac
             break
         start = slice_frac
+    if phase == "obfuscate":
+        start, end_frac = 0.0, 0.6
+    elif phase == "pytest":
+        start, end_frac = 0.6, 0.95
     if end_frac == 0.0 and phase not in {"done", ""}:
         return
     frac = start
@@ -88,12 +92,26 @@ def _command_text(settings: "BuildSettings", out_dir: str) -> str:
     Only shown to the user, never executed.
     """
     s = settings
+    if s.mode == "obfuscate":
+        parts = ["pytopyx obfuscate", _cmd_quote(s.main or ""), "-o", _cmd_quote(out_dir),
+                 "--level", s.obf_level]
+        if s.obf_strip:
+            parts.append("--strip")
+        if s.obf_public:
+            parts.append("--rename-public")
+        if s.obf_keep:
+            parts.extend(["--whitelist", _cmd_quote(s.obf_keep)])
+        if not s.obf_check:
+            parts.append("--no-test")
+        return " ".join(parts)
     if s.mode in ("pyd", "pyx"):
         source = s.main or (s.sources[0] if s.sources else "")
         parts = ["pytopyx"] + (["build"] if s.mode == "pyd" else [])
         parts.append(_cmd_quote(source))
         if s.mode == "pyd":
             parts += ["-o", _cmd_quote(out_dir)]
+            if s.obfuscate:
+                parts.append("--obfuscate")
             if s.prefer != "gcc":
                 parts += ["--prefer", s.prefer]
             if s.compiler:
@@ -104,6 +122,8 @@ def _command_text(settings: "BuildSettings", out_dir: str) -> str:
             parts.append("--exact")
         return " ".join(parts)
     parts = ["pytopyx", "embed"]
+    if s.obfuscate:
+        parts.append("--obfuscate")
     for src in s.sources:
         parts.append(_cmd_quote(src))
     if s.main:
@@ -421,6 +441,8 @@ def _handle(app: _AppState, ev: "dict | None") -> bool:
                 if p not in merged:
                     merged.append(p)
             app.settings.set_list(key, merged)
+        elif key == "sources_dir" and app.settings.mode == "obfuscate":
+            _set_main(app, str(Path(paths[0]).resolve()))
         elif key == "sources_dir":
             folder = paths[0]
             found = _collect_py_sources(folder)
@@ -444,7 +466,7 @@ def _handle(app: _AppState, ev: "dict | None") -> bool:
         return True
     if typ == "open_output":
         out = _out_dir(app.settings)
-        if app.last_out:
+        if app.last_out and app.settings.mode != "obfuscate":
             out = os.path.dirname(app.last_out)
         if os.path.isdir(out):
             _open_folder(out)

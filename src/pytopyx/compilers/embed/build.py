@@ -209,6 +209,7 @@ def build_embed(
     standalone: bool = True,
     full_python: bool = False,
     add_libs: "Sequence[str]" = (),
+    obfuscate: bool = False,
 ) -> Path:
     """Translate *sources* and build a standalone application.
 
@@ -333,7 +334,7 @@ def build_embed(
             vpk_level, assets_dll, vpk_dll, strip_assets, vpk_no_hidden, log,
             dump_imports, work, jobs, cache, progress, lib_sources,
             autodownload, project_roots, setup_iss, standalone, full_python,
-            add_libs,
+            add_libs, obfuscate,
         )
 
 
@@ -389,6 +390,7 @@ def _build_embed(
     standalone: bool = True,
     full_python: bool = False,
     add_libs: "Sequence[str]" = (),
+    obfuscate: bool = False,
 ) -> Path:
     """Shared implementation of :func:`build_embed` given a prepared *work*
     directory that the caller owns (and cleans up)."""
@@ -630,6 +632,14 @@ def _build_embed(
     inputs = [*embed_files.values(), *code_files, *data_dirs, compiler.cc]
     inputs.extend(path for _, path in lib_plan)
     inputs.extend(path for _, path in ext_libs)
+    transformed = {}
+    if obfuscate:
+        from ...obfuscation import build_sources
+        try:
+            transformed = build_sources({name: embed_files[name] for name in own_modules})
+        except (ValueError, SyntaxError, OSError) as exc:
+            raise CompilerError(f"Obfuscation failed: {exc}") from exc
+        print(f"PytoPyx embed: obfuscated {len(transformed)} project modules")
     _fill_packages(embed_files, work)
 
     # Bootstrap is needed when we must teach the interpreter where to find
@@ -706,7 +716,7 @@ def _build_embed(
         # translation implementation are unchanged.
         cached = (
             translate_cached(src, name, vroot, is_main)
-            if cache
+            if cache and name not in transformed
             else None
         )
         if cached is not None:
@@ -719,7 +729,10 @@ def _build_embed(
                 # An application must behave exactly as it does in Python.
                 trust_annotations=False,
             )
-            t.translate(src, dest=None)
+            if name in transformed:
+                t.translate(src, dest=None, source_text=transformed[name])
+            else:
+                t.translate(src, dest=None)
             _check_reserved(t, src)
             # Cython derives the PyInit symbol from the .pyx *file stem*, so
             # each module gets an unambiguous flat identifier (``src.main`` ->
@@ -729,7 +742,7 @@ def _build_embed(
             # resolve.
             result = t.result_source
             pxds = dict(t.pxd_files)
-            if cache:
+            if cache and name not in transformed:
                 translate_store(src, name, vroot, is_main, result, pxds)
         if name in embedded_packages:
             # A parent package must already look like a package (have a

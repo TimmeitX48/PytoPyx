@@ -8,12 +8,13 @@
   import Output from "./Output.svelte";
   import Paths from "./Paths.svelte";
 
-  const MODES = ["dir", "setup", "pyd", "pyx"];
+  const MODES = ["dir", "setup", "pyd", "pyx", "obfuscate"];
+  $: obf = $cfg.mode === "obfuscate";
 
   $: document.documentElement.lang = $cfg.language;
   $: exe = $cfg.mode === "dir" || $cfg.mode === "setup";
   $: running = $build.state === "running" || $build.state === "stopping";
-  $: noCompiler = $cfg.mode !== "pyx" && !$env.scanning && !$env.compilers.length && !$cfg.compiler;
+  $: noCompiler = !obf && $cfg.mode !== "pyx" && !$env.scanning && !$env.compilers.length && !$cfg.compiler;
   $: compiler = $cfg.compiler || $env.compilers[0]?.path;
 
   function start() {
@@ -34,7 +35,9 @@
 
 <main>
   <section class="settings" inert={running || undefined}>
-    <Field key="main" pick label={$t("main")} placeholder={$t("main_empty")} readonly />
+    <Field key="main" pick label={$t(obf ? "obf_source" : "main")} placeholder={$t("main_empty")} readonly>
+      {#if obf}<button on:click={() => browse("sources_dir", $t("obf_source"))}>{$t("add_folder")}</button>{/if}
+    </Field>
 
     <fieldset>
       <legend>{$t("mode")}</legend>
@@ -63,7 +66,24 @@
       <Check key="windowed" invert label={$t("console")} />
     {/if}
 
-    <Advanced />
+    {#if exe || $cfg.mode === "pyd"}
+      <Check key="obfuscate" label={$t("obf_build")} hint={$t("obf_build_hint")} />
+    {/if}
+    {#if obf}
+      <fieldset>
+        <legend>{$t("obf_level")}</legend>
+        {#each ["basic", "strings", "full"] as level}
+          <label><input type="radio" name="level" checked={($cfg.obf_level || "basic") === level}
+            on:change={() => set("obf_level", level)} /> {$t("obf_" + level)}</label>
+        {/each}
+      </fieldset>
+      <Field key="obf_keep" label={$t("obf_keep")} placeholder="main, App, Config" />
+      <Check key="obf_public" label={$t("obf_public")} />
+      <Check key="obf_strip" label={$t("obf_strip")} />
+      <Check key="obf_check" label={$t("obf_check")} hint={$t("obf_hint")} />
+    {:else}
+      <Advanced />
+    {/if}
   </section>
 
   <Output />
@@ -80,12 +100,12 @@
     <button class="primary" on:click={() => send({ type: "get_compiler" })}>{$t("get_compiler")}</button>
   {:else}
     <p>
-      {#if $cfg.mode !== "pyx"}{compiler ? $t("using_compiler", { path: compiler }) : $t("searching")}{/if}
+      {#if !obf && $cfg.mode !== "pyx"}{compiler ? $t("using_compiler", { path: compiler }) : $t("searching")}{/if}
     </p>
     {#if running}
       <button disabled={$build.state === "stopping"} on:click={start}>{$t("stop")}</button>
     {:else}
-      <button class="primary" disabled={!$cfg.main} on:click={start}>{$t("start")}</button>
+      <button class="primary" disabled={!$cfg.main} on:click={start}>{$t(obf ? "obf_start" : "start")}</button>
     {/if}
   {/if}
 </footer>

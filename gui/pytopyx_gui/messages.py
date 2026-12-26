@@ -8,6 +8,8 @@ import sys
 _MESSAGES = {
     "graph": ("Анализ зависимостей", "Resolving dependencies"),
     "translate": ("Трансляция в Cython", "Translating to Cython"),
+    "obfuscate": ("Обфускация Python", "Obfuscating Python"),
+    "pytest": ("Проверка pytest", "Running pytest"),
     "cythonize": ("Трансляция в C", "Translating to C"),
     "compile": ("Компиляция", "Compiling"),
     "link": ("Компоновка", "Linking"),
