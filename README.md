@@ -316,9 +316,9 @@ python -m pytopyx embed --mode dir    main.py
 python -m pytopyx embed --mode setup  main.py   # writes dist\setup.iss (Inno Setup)
 
 # minimal complete example:
-#   entry = run.py, output = dist\, exe named json-viewer, winforms GUI
-python -m pytopyx embed demo/json-viewer/run.py -o dist \
-    --exe-name json-viewer --windowed
+#   entry = run.py, output = dist\, exe named my-app, GUI
+python -m pytopyx embed run.py -o dist \
+    --exe-name my-app --windowed
 ```
 
 ### `embed` flags
@@ -370,9 +370,9 @@ A good habit when forming an `embed` command:
    `--dump-imports imports.json` and inspect it.
 
 ```bash
-# full-featured example (pywebview + pythonnet JSON viewer, GUI, packed frontend):
-python -m pytopyx embed demo/json-viewer/run.py -o dist \
-    --data demo/json-viewer/frontend --exe-name json-viewer --windowed \
+# full-featured example (GUI with a packed frontend):
+python -m pytopyx embed run.py -o dist \
+    --data frontend --exe-name my-app --windowed \
     --pack-assets --vpk-key "CHANGE_ME"
 ```
 
@@ -575,9 +575,9 @@ readable files. To ship them as a single encrypted-and-compressed archive use
 `--pack-assets`:
 
 ```bash
-python -m pytopyx embed demo/json-viewer/run.py -o dist \
+python -m pytopyx embed run.py -o dist \
     --pack-assets --vpk-key "CHANGE_ME" \
-    --data demo/json-viewer/frontend --exe-name json-viewer
+    --data frontend --exe-name my-app
 ```
 
 Each `--data` directory is packed into `dist\_resources\<stem>\<stem>.pak` in
@@ -697,39 +697,11 @@ after `appkit.pyd`), `-Smoke` (also open the real window in a test).
 
 ## Examples
 
-### pywebview + pythonnet demo (`demo/json-viewer/`)
+### [Vortex particle demo](demo/vortex/README.md)
 
-A small desktop JSON viewer (`webview` window rendering `frontend/index.html`,
-`.NET` file dialogs routed through `pythonnet`'s `clr`). Because those libraries
-import their native backends lazily, the auto-collector traces them
-(`clr_loader` → `cffi` → `_cffi_backend`, `webview` → the winforms/edge platform
-backend) and ships exactly what the exe needs at runtime — the default build
-completes with a `_libs\` of ~40 MB / ~550 files instead of the ~120 MB /
-~3600 files that whole-tree shipping produced, with no test or
-foreign-platform modules.
-
-```bash
-# one-time install of the two libraries the demo imports
-python -m pytopyx install webview clr
-
-python -m pytopyx embed demo/json-viewer/run.py -o dist \
-    --data demo/json-viewer/frontend --exe-name json-viewer
-
-# GUI build: same app, no console window behind the window (PE subsystem 2)
-python -m pytopyx embed demo/json-viewer/run.py -o dist \
-    --data demo/json-viewer/frontend --exe-name json-viewer --windowed
-
-# Protected variant: frontend ships encrypted in _resources\frontend\frontend.pak
-# and is served over loopback HTTP (or extracted) at runtime.
-python -m pytopyx embed demo/json-viewer/run.py -o dist \
-    --pack-assets --vpk-key "CHANGE_ME" \
-    --data demo/json-viewer/frontend --exe-name json-viewer
-```
-
-The run.py contract for an embedded app: the entry module seeds the native
-libraries with a plain `import clr` and calls `main()` unconditionally; the app
-locates its frontend next to the executable (`sys.executable` directory) rather
-than via `__file__`.
+Vortex uses PyToPyx to update 100,000 particles and OpenGL to render them.
+On Windows, run `demo\vortex\Vortex.cmd` after installing the demo dependencies.
+Press **B** to switch between the Python and compiled physics modules.
 
 ---
 
@@ -1015,7 +987,7 @@ PytoPyx/
 │   └── native/              # the window: Rust sources, Svelte page
 ├── tooling/                 # native tools (vpk/unvpk/assetsrv), Inno Setup
 │   └── vpk_packer/          # Rust sources of the native tools, build.ps1
-├── demo/json-viewer/        # example app for `embed`
+├── demo/vortex/             # particle simulation with OpenGL
 ├── docs/native-api.md       # GPAK format and native DLL C ABI
 ├── pytest.ini
 ├── pyproject.toml

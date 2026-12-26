@@ -324,9 +324,9 @@ python -m pytopyx embed --mode dir    main.py
 python -m pytopyx embed --mode setup  main.py   # пишет dist\setup.iss (Inno Setup)
 
 # минимальный полный пример:
-#   вход = run.py, вывод = dist\, имя exe = json-viewer, GUI-приложение
-python -m pytopyx embed demo/json-viewer/run.py -o dist \
-    --exe-name json-viewer --windowed
+#   вход = run.py, вывод = dist\, имя exe = my-app, GUI-приложение
+python -m pytopyx embed run.py -o dist \
+    --exe-name my-app --windowed
 ```
 
 ### Флаги `embed`
@@ -378,9 +378,9 @@ python -m pytopyx embed demo/json-viewer/run.py -o dist \
    `--dump-imports imports.json` и посмотрите.
 
 ```bash
-# пример с полным набором (pywebview + pythonnet JSON-просмотрщик, GUI, зашифрованный frontend):
-python -m pytopyx embed demo/json-viewer/run.py -o dist \
-    --data demo/json-viewer/frontend --exe-name json-viewer --windowed \
+# пример с полным набором (GUI с зашифрованным frontend):
+python -m pytopyx embed run.py -o dist \
+    --data frontend --exe-name my-app --windowed \
     --pack-assets --vpk-key "CHANGE_ME"
 ```
 
@@ -596,9 +596,9 @@ python -m pytopyx clean-temp --older-than 14
 архивом, используйте `--pack-assets`:
 
 ```bash
-python -m pytopyx embed demo/json-viewer/run.py -o dist \
+python -m pytopyx embed run.py -o dist \
     --pack-assets --vpk-key "CHANGE_ME" \
-    --data demo/json-viewer/frontend --exe-name json-viewer
+    --data frontend --exe-name my-app
 ```
 
 Каждый каталог `--data` упаковывается в `dist\_resources\<stem>\<stem>.pak` в
@@ -717,38 +717,11 @@ pytopyx gui [app.py]           # то же из терминала
 
 ## Примеры
 
-### Демо pywebview + pythonnet (`demo/json-viewer/`)
+### [Демо Vortex с частицами](demo/vortex/README.md)
 
-Небольшой десктопный JSON-просмотрщик (`webview`-окно, рендерящее
-`frontend/index.html`, `.NET` диалоги файлов через `clr` у pythonnet). Так как
-эти библиотеки импортируют свои нативные бэкенды лениво, автосборщик трассирует
-их (`clr_loader` → `cffi` → `_cffi_backend`, `webview` → winforms/edge-бэкенд)
-и ставит ровно то, что нужно exe в рантайме — сборка по умолчанию завершается с
-`_libs\` ~40 МБ / ~550 файлов вместо ~120 МБ / ~3600 файлов при переносе целых
-деревьев, и без тестовых или чужеродно-платформенных модулей.
-
-```bash
-# однократная установка двух библиотек, которые импортирует демо
-python -m pytopyx install webview clr
-
-python -m pytopyx embed demo/json-viewer/run.py -o dist \
-    --data demo/json-viewer/frontend --exe-name json-viewer
-
-# GUI-сборка: то же приложение, без окна консоли за окном (подсистема PE 2)
-python -m pytopyx embed demo/json-viewer/run.py -o dist \
-    --data demo/json-viewer/frontend --exe-name json-viewer --windowed
-
-# Защищённый вариант: frontend везётся зашифрованным в _resources\frontend\frontend.pak
-# и отдаётся через loopback HTTP (или распаковку) в рантайме.
-python -m pytopyx embed demo/json-viewer/run.py -o dist \
-    --pack-assets --vpk-key "CHANGE_ME" \
-    --data demo/json-viewer/frontend --exe-name json-viewer
-```
-
-Контракт run.py для встроенного приложения: входной модуль подключает нативные
-библиотеки простым `import clr` и вызывает `main()` безусловно; приложение
-находит свой frontend рядом с исполняемым файлом (каталог `sys.executable`), а
-не через `__file__` (который недоступен внутри встроенных модулей).
+В Vortex модуль, собранный через PyToPyx, рассчитывает движение 100 000 частиц.
+За отрисовку отвечает OpenGL. В Windows установите зависимости демо и запустите
+`demo\vortex\Vortex.cmd`. Клавиша **B** переключает расчёты между Python и скомпилированным модулем.
 
 ---
 
@@ -1034,7 +1007,7 @@ PytoPyx/
 │   └── native/              # окно: исходники на Rust, страница на Svelte
 ├── tooling/                 # нативные инструменты (vpk/unvpk/assetsrv), Inno Setup
 │   └── vpk_packer/          # исходники инструментов на Rust, build.ps1
-├── demo/json-viewer/        # пример приложения для `embed`
+├── demo/vortex/             # симуляция частиц с OpenGL
 ├── docs/native-api_ru.md    # формат GPAK и C ABI нативных DLL
 ├── pytest.ini
 ├── pyproject.toml
