@@ -200,6 +200,7 @@ def build_embed(
     project_roots: "Sequence[str | Path]" = (),
     setup_iss: "Optional[str | Path]" = None,
     standalone: bool = True,
+    full_python: bool = False,
 ) -> Path:
     """Translate *sources* and build a standalone application.
 
@@ -304,6 +305,9 @@ def build_embed(
         Ship the Python runtime itself (standard library, VC runtime and a
         ``python312._pth``), so the app runs on machines without Python and
         ignores an installed one.  Needs *auto*.
+    full_python : bool
+        Ship the complete standard library.  By default the C extensions and
+        development tools the program does not use are left out.
 
     Returns
     -------
@@ -317,8 +321,13 @@ def build_embed(
             windowed, skip_libs, pack_assets, assets_mode, vpk_key, vpk,
             vpk_level, assets_dll, vpk_dll, strip_assets, vpk_no_hidden, log,
             dump_imports, work, jobs, cache, progress, lib_sources,
-            autodownload, project_roots, setup_iss, standalone,
+            autodownload, project_roots, setup_iss, standalone, full_python,
         )
+
+
+def _stdlib_dir(sys_dirs: "Sequence[Path]") -> "Optional[Path]":
+    """The directory that holds the sources of the standard library."""
+    return next((Path(d) for d in sys_dirs if (Path(d) / "os.py").is_file()), None)
 
 
 def _insert_after_header(pyx: str, line: str) -> str:
@@ -366,6 +375,7 @@ def _build_embed(
     project_roots: "Sequence[str | Path]" = (),
     setup_iss: "Optional[str | Path]" = None,
     standalone: bool = True,
+    full_python: bool = False,
 ) -> Path:
     """Shared implementation of :func:`build_embed` given a prepared *work*
     directory that the caller owns (and cleans up)."""
@@ -448,6 +458,7 @@ def _build_embed(
     ext_libs: "list[tuple[str, Path]]" = []  # (name, binary path)
     log_entries: "list[str]" = []
     sys_dirs: "list[Path]" = []
+    unused_modules: "Sequence[str]" = ()
 
     _phase("graph")
     scan_sources = list(sources)
@@ -528,7 +539,7 @@ def _build_embed(
                     + ", ".join(sorted({e.name for e in graph.errors}))
                     + _skip_libs_hint(graph.errors)
                 )
-            graph_info = graph_to_info(graph)
+            graph_info = graph_to_info(graph, _stdlib_dir(sys_dirs))
             if cache:
                 graph_store(
                     scan_sources, project_dirs, sys_dirs, skip_libs, graph_info,
@@ -546,6 +557,20 @@ def _build_embed(
         data_dirs.extend(graph_info["data_dirs"])
         ext_libs.extend(graph_info["ext_libs"])
         log_entries.extend(graph_info["log_lines"])
+        if standalone and not full_python and sys.platform == "win32":
+            unused_ext, unused_modules = graph_info["unused"]
+            stdlib = _stdlib_dir(sys_dirs)
+            ext_libs = [e for e in ext_libs if e[0] not in unused_ext]
+            lib_plan = [
+                (rel, src) for rel, src in lib_plan
+                if stdlib is None or rel.parts[0].split(".")[0] not in unused_modules
+                or not src.is_relative_to(stdlib)
+            ]
+            if unused_ext or unused_modules:
+                text = ("left out, not used by the program: "
+                        + ", ".join([*unused_ext, *unused_modules]))
+                log_entries.append(text)
+                print(f"PytoPyx embed: {text}")
 
     # In manual mode, only the explicitly listed sources are embedded.
     if not embed_files:
@@ -798,16 +823,16 @@ def _build_embed(
     shipped: "list[str]" = []
     if sys.platform == "win32":
         shipped += ship_vc_runtime(out_dir, py)
-    has_libs = bool(lib_plan or ext_libs)
-    stdlib = next((d for d in sys_dirs if (Path(d) / "os.py").is_file()), None)
+    stdlib = _stdlib_dir(sys_dirs)
     if standalone and auto and stdlib is None:
         print("PytoPyx embed: no standard library sources found; the exe will "
               "need an installed Python")
     if standalone and auto and stdlib is not None and sys.platform == "win32":
         _phase("runtime")
-        shipped += ship_python_runtime(out_dir, py, Path(stdlib), cache=cache)
+        shipped += ship_python_runtime(
+            out_dir, py, stdlib, cache=cache, unused=unused_modules)
         lib_plan, data_dirs = without_stdlib(
-            out_dir / f"{py.pyname}.zip", Path(stdlib), lib_plan, data_dirs)
+            out_dir / f"{py.pyname}.zip", stdlib, lib_plan, data_dirs)
         if any(name == "_tkinter" for name, _ in ext_libs) and ship_tcl(out_dir, py):
             shipped.append("tcl")
     else:
@@ -827,13 +852,14 @@ def _build_embed(
     # Ship the auto-collected pure-Python libraries as bytecode and any
     # C extensions natively (with their native DLL dependencies), reproducing
     # their package layout under _libs/.
+    has_libs = bool(lib_plan or ext_libs)
+    libs_dir = out_dir / "_libs"
+    if auto and libs_dir.exists():
+        # The whole directory is generated; drop stale bytecode from an
+        # earlier build (different graph -> different module set).
+        shutil.rmtree(libs_dir)
     if has_libs:
         _phase("ship")
-        libs_dir = out_dir / "_libs"
-        if libs_dir.exists():
-            # The whole directory is generated; drop stale bytecode from an
-            # earlier build (different graph -> different module set).
-            shutil.rmtree(libs_dir)
         libs_dir.mkdir(parents=True, exist_ok=True)
         if lib_plan:
             _write_lib_module_plan(libs_dir, lib_plan, cache=cache)

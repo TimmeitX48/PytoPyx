@@ -24,6 +24,7 @@ const TEXTS = {
   auto: ["Определять автоматически", "Detect automatically"],
   autodownload: ["Загружать отсутствующие из PyPI", "Download missing packages from PyPI"],
   system_python: ["Использовать Python, установленный в системе", "Use the Python installed on the system"],
+  full_python: ["Включать стандартную библиотеку целиком", "Include the complete standard library"],
   skip_libs: ["Исключить пакеты (через запятую)", "Exclude packages (comma-separated)"],
   sources: ["Дополнительные модули", "Additional modules"],
   protection: ["Защита ресурсов", "Resource protection"],

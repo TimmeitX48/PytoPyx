@@ -121,6 +121,8 @@ def _command_text(settings: "BuildSettings", out_dir: str) -> str:
         parts.append("--autodownload")
     if s.system_python:
         parts.append("--system-python")
+    elif s.full_python:
+        parts.append("--full-python")
     for d in s.data:
         parts += ["--data", _cmd_quote(d)]
     for lib in s.skip_libs:

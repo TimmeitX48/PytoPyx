@@ -28,6 +28,7 @@ import tempfile
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
+from ...unused_stdlib import unused_stdlib
 from ..toolkit import _ccache_get, _ccache_key, _ccache_put
 from .libs import _lib_ship_plan
 
@@ -61,6 +62,7 @@ _TRANSLATE_IMPL = (
 # Implementation files whose changes alter the auto-collection *result*.
 _GRAPH_IMPL = (
     "depgraph.py",
+    "unused_stdlib.py",
     "compilers/embed/build.py",
     "compilers/embed/cache.py",
     "compilers/embed/libs.py",
@@ -270,7 +272,7 @@ def _graph_key(
     )
 
 
-def graph_to_info(graph) -> dict:
+def graph_to_info(graph, stdlib: "Optional[Path]" = None) -> dict:
     """Derive everything the build needs from a collected graph, plus the log
     lines that describe it.  Shared by the cold (full) and warm (snapshot)
     paths so the two always agree.
@@ -283,6 +285,7 @@ def graph_to_info(graph) -> dict:
         data_dirs    [Path]                      package-data dirs to copy
         ext_libs     [(name, binary Path)]       C extensions to copy
         created_inits[Path]                      empty __init__ files written
+        unused       [[str], [str]]              library parts to leave out
         log_lines    [str]                       build-log summary lines
     """
     embed = {
@@ -331,6 +334,7 @@ def graph_to_info(graph) -> dict:
         "data_dirs": data_dirs,
         "ext_libs": ext,
         "created_inits": list(graph.created_inits),
+        "unused": [sorted(names) for names in unused_stdlib(graph, stdlib)],
         "log_lines": lines,
     }
 
@@ -356,6 +360,7 @@ def _store_graph_snapshot(key: str, info: dict) -> None:
         "created_inits": [
             str(path) for path in info["created_inits"] if path.is_file()
         ],
+        "unused": info.get("unused", [[], []]),
         "log_lines": info["log_lines"],
     }
     with tempfile.NamedTemporaryFile(
@@ -401,6 +406,7 @@ def _graph_snapshot_to_info(payload: dict) -> dict:
         "data_dirs": [Path(path) for path, _ in payload["data_dirs"]],
         "ext_libs": [(name, Path(path)) for name, path, _ in payload["ext_libs"]],
         "created_inits": [Path(path) for path in payload["created_inits"]],
+        "unused": payload["unused"],
         "log_lines": payload["log_lines"],
     }
 

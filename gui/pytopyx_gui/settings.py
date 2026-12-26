@@ -53,6 +53,7 @@ class BuildSettings:
     setup_iss: "str | None" = None
     exact: bool = False
     system_python: bool = False
+    full_python: bool = False
     _extra: "dict" = field(default_factory=dict, repr=False)
 
     @classmethod
@@ -138,6 +139,7 @@ class BuildSettings:
             "vpk_no_hidden": self.vpk_no_hidden,
             "setup_iss": self.setup_iss,
             "standalone": not self.system_python,
+            "full_python": self.full_python,
             "log": self.log,
             "dump_imports": self.dump_imports,
             "jobs": self.jobs,

@@ -9,7 +9,7 @@ export const cfg = writable({
   mode: "dir", windowed: false, auto: true, autodownload: false, cache: true,
   jobs: null, prefer: "gcc", compiler: null, pack_assets: false,
   assets_mode: "serve", vpk_key: "", vpk_level: 9,
-  vpk_no_hidden: false, setup_iss: null, exact: false, system_python: false,
+  vpk_no_hidden: false, setup_iss: null, exact: false, system_python: false, full_python: false,
 });
 export const env = writable({ version: "", python: "312", compilers: [], scanning: true, out_dir: "" });
 export const build = writable({ state: "idle" });

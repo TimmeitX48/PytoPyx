@@ -316,6 +316,13 @@ def build_embed_parser() -> argparse.ArgumentParser:
         "of a matching Python installed on the machine it runs on",
     )
     parser.add_argument(
+        "--full-python",
+        action="store_true",
+        default=False,
+        help="ship the complete standard library; by default the extensions and "
+        "development tools the program does not use are left out",
+    )
+    parser.add_argument(
         "--data",
         action="append",
         default=[],
@@ -531,6 +538,7 @@ def _cmd_embed(argv: "list[str]") -> int:
             mode=mode,
             auto=auto,
             standalone=not args.system_python,
+            full_python=args.full_python,
             data=args.data,
             exe_name=args.exe_name,
             windowed=args.windowed,

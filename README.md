@@ -273,6 +273,7 @@ python -m pytopyx embed demo/json-viewer/run.py -o dist \
 | `--main MODULE` | which module is the entry point (default: first source) |
 | `--mode dir\|setup` | `dir`: a folder with the exe, `_libs\` and the Python DLL (default). `setup`: additionally write an Inno Setup `setup.iss` that packages the dir result into one `setup.exe` |
 | `--no-auto` | do **not** auto-collect dependencies; embed only the explicitly listed sources and ship no libraries |
+| `--full-python` | ship the complete standard library; by default the extensions and development tools the program does not use are left out |
 | `--system-python` | do not ship the Python runtime; the exe uses the standard library of a matching Python installed on the machine it runs on |
 | `--data PATH` | extra asset (dir or file) to copy next to the exe, preserving its top-level name; the app resolves it at runtime relative to `sys.executable`. Python modules in it are compiled into the exe under their full name (`game/save.py` is `game.save`) and not copied. **Repeatable** (e.g. `--data frontend --data sounds`) |
 | `--exe-name NAME` | name of the produced executable without extension (default: the entry module name, e.g. `app` → `app.exe`) |
@@ -675,7 +676,11 @@ than via `__file__`.
 > official embeddable CPython package: `python312.zip` (the standard library as
 > bytecode), `vcruntime140*.dll` and `python312._pth`, which pins `sys.path` and
 > `sys.prefix` to the exe's directory, so an installed Python is neither needed
-> nor picked up. Copy the whole folder. `--system-python` restores the old
+> nor picked up. Extensions and development
+> tools the program does not use (OpenSSL in a program without networking and
+> hashes, for instance) are left out; `--full-python` ships everything. If the
+> program imports modules by name (`importlib`, `eval`) or uses third-party
+> `.pyd` files, the library is always complete. Copy the whole folder. `--system-python` restores the old
 > behaviour (use the standard library of an installed Python).
 
 > **`__file__`** of an embedded module is `<exe dir>\<package>\<module>.py`. The
@@ -706,7 +711,7 @@ could observe the difference.
 | Construct | Emitted |
 |-----------|---------|
 | local variable whose every value is a `float` (literals, `/`, `math.*`, `float()`, arithmetic with floats) | `cdef double x` |
-| `for i in range(...)` counter not used after the loop | `cdef Py_ssize_t i` |
+| `for i in range(...)` counter not used after the loop, unless converting it to objects would cost more than it saves | `cdef Py_ssize_t i` |
 | local that is always a new `list` / `dict` / `set` / `str` display | `cdef list xs`, ... |
 | `def f(a: float)` | `double a` (default mode only) |
 | module-level function with annotated `float` arguments | `cpdef` (default mode only) |
@@ -723,6 +728,21 @@ What is deliberately **not** typed:
 Where Cython's own semantics differ (`//`, `%`, `**`, `max(0, x)`, `a or b` on C
 numbers), the operand is written `<object>(x)`, so Python evaluates it.
 
+### Arguments without annotations
+
+The type of an argument is not known in advance. A function that calculates with
+floating-point numbers gets a second body with C types and a check on entry:
+
+```cython
+if type(size) is int and -9007199254740991 <= size <= 9007199254740991:
+    ...  # the fast variant
+...      # the ordinary variant for any other arguments
+```
+
+The result is the same as in Python for all arguments. There is no second body
+for generators, for functions that contain other functions, `lambda` or
+`locals()`, and where it would gain nothing.
+
 ### Two modes
 
 | | default (`pytopyx x.py`, `build`) | `--exact` and always in `embed` |
@@ -730,11 +750,11 @@ numbers), the operand is written `<object>(x)`, so Python evaluates it.
 | `x: float` | a promise: becomes a C `double` | ignored, as in Python |
 | result | equal for callers that keep the promise | the same as in Python |
 
-Annotating the arguments and attributes of hot numeric code as `float` is the
-way to make it faster. Measured (gcc,
-Python 3.12): a loop over float locals 54x, method calls on an annotated class
-6x (1.2x with `--exact`), integer loops about 2x. Code dominated by library
-calls gains nothing.
+Measured (gcc, Python 3.12), no annotations needed: a sum of floats in a loop
+about 65x faster, the Mandelbrot set 48x, stepping a moving body 20x, Newton's
+method 8x. Integer code gains 1.5x to 4x. Method calls on a class whose
+attributes are annotated as `float` are 6x faster (1.2x with `--exact`). Code
+dominated by library calls gains nothing.
 
 ### Limits of compiled code
 

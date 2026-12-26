@@ -22,7 +22,7 @@ import shutil
 import sys
 import zipfile
 from pathlib import Path
-from typing import List, Tuple
+from typing import Collection, List, Tuple
 
 from ..discovery import PythonEnv
 from ..toolkit import _ccache_get, _ccache_key, _ccache_put
@@ -36,12 +36,15 @@ _SKIPPED_STDLIB = frozenset(
 )
 
 
-def _write_stdlib_zip(lib: Path, dest: Path) -> None:
+def _write_stdlib_zip(lib: Path, dest: Path, unused: "Collection[str]" = ()) -> None:
     with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as archive:
         for folder, dirs, files in os.walk(lib):
             dirs[:] = sorted(d for d in dirs if d not in _SKIPPED_STDLIB)
+            top = Path(folder) == lib
+            if top:
+                dirs[:] = [d for d in dirs if d not in unused]
             for name in sorted(files):
-                if not name.endswith(".py"):
+                if not name.endswith(".py") or top and name[:-3] in unused:
                     continue
                 src = Path(folder, name)
                 rel = src.relative_to(lib).as_posix()
@@ -57,18 +60,20 @@ def _write_stdlib_zip(lib: Path, dest: Path) -> None:
 
 
 def ship_python_runtime(
-    out_dir: Path, py: PythonEnv, stdlib: Path, cache: bool = True
+    out_dir: Path, py: PythonEnv, stdlib: Path, cache: bool = True,
+    unused: "Collection[str]" = (),
 ) -> List[str]:
     """Write everything CPython needs to start; returns the created names.
 
-    *stdlib* is the ``Lib`` directory with the library's sources."""
+    *stdlib* is the ``Lib`` directory with the library's sources, *unused*
+    names top-level modules to leave out."""
     archive = out_dir / f"{py.pyname}.zip"
-    key = _ccache_key("stdlib-zip", sys.version, str(stdlib))
+    key = _ccache_key("stdlib-zip", sys.version, str(stdlib), *sorted(unused))
     cached = _ccache_get("stdlib", key) if cache else None
     if cached is not None:
         shutil.copy2(cached, archive)
     else:
-        _write_stdlib_zip(stdlib, archive)
+        _write_stdlib_zip(stdlib, archive, unused)
         if cache:
             _ccache_put("stdlib", key, archive)
     pth = out_dir / f"{py.pyname}._pth"

@@ -15,6 +15,9 @@
     <Check key="auto" label={$t("auto")} />
     <Check key="autodownload" label={$t("autodownload")} />
     <Check key="system_python" label={$t("system_python")} />
+    {#if !$cfg.system_python}
+      <Check key="full_python" label={$t("full_python")} />
+    {/if}
     <Field key="skip_libs" list label={$t("skip_libs")} placeholder="tkinter, matplotlib" />
     <div class="field">
       <span class="label">{$t("sources")}</span>

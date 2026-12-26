@@ -40,7 +40,7 @@ def sum_indices(n):
     return total
 ```
 
-Type hints are not required. Compiled, this function runs about 70 times faster than in Python 3.12. Other code gains less, and code that mostly calls libraries gains nothing: [measurements](https://timmeitx48.github.io/faq/).
+Type hints are not required. Compiled, this function runs about 70 times faster than in Python 3.12. Other calculations with floating-point numbers gain 8 to 50 times, integer code 1.5 to 4 times, and code that mostly calls libraries gains nothing: [measurements](https://timmeitx48.github.io/faq/).
 
 ## Build
 
