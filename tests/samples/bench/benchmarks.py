@@ -2,7 +2,7 @@
 
 Each function is written in the idiomatic style PytoPyx can speed up: index
 loops over typed numpy arrays, accumulators, and element-wise math.  Run with
-``tooling/bench.ps1`` which translates, builds a native module and reports the
+``tooling/bench.py`` which translates, builds a native module and reports the
 speedup ratio versus plain CPython.  Numbers are informational (no assertions).
 """
 

@@ -25,8 +25,11 @@ import pytest
 pytest.importorskip("cython")
 pytest.importorskip("numpy")
 
-from pytopyx.compilers import build_pyd  # noqa: E402
+from pytopyx.compilers import build_pyd, find_compiler  # noqa: E402
 from pytopyx.translator import Translator  # noqa: E402
+
+if find_compiler() is None:
+    pytest.skip("no C compiler", allow_module_level=True)
 
 # ----------------------------------------------------------------------
 # One source module covering every construct under conformance test.

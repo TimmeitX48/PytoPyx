@@ -17,8 +17,11 @@ import pytest
 pytest.importorskip("cython")
 pytest.importorskip("numpy")
 
+from pytopyx.compilers import find_compiler  # noqa: E402
 from pytopyx.translator import Translator  # noqa: E402
 from pytopyx.config import Config  # noqa: E402
+
+needs_compiler = pytest.mark.skipif(find_compiler() is None, reason="no C compiler")
 
 SAMPLES = Path(__file__).parent.parent / "samples"
 
@@ -103,6 +106,7 @@ def test_annotated_function_compiles(tmp_path):
     assert cythonize_ok(src, tmp_path)
 
 
+@needs_compiler
 def test_build_package_links_cimport(tmp_path):
     """Compiling a multi-module package produces .pyd files whose cross-module
     cimport calls actually work at runtime (optimization + buildability of the
@@ -122,6 +126,7 @@ def test_build_package_links_cimport(tmp_path):
         sys.path.remove(str(tmp_path / "out"))
 
 
+@needs_compiler
 def test_reserved_word_is_reported_by_name(tmp_path):
     from pytopyx.compilers import CompilerError, build_pyd
 
