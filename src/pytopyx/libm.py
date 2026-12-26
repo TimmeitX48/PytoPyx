@@ -11,7 +11,9 @@ The pointers are volatile because a compiler that knows the function replaces
 calls (``pow(x, 2.0)`` by ``x * x``), and that changes the last digit as well.
 
 Left out are functions CPython calculates itself: ``hypot``, ``dist``,
-``gamma``, ``fsum``, and in old versions ``erf`` or ``asinh``.
+``gamma``, ``fsum``, and in old versions ``erf`` or ``asinh``.  Older
+versions for Windows also have their own ``log1p`` and ``expm1`` (before 3.11)
+and ``log2`` (before 3.12).
 """
 
 from __future__ import annotations
@@ -80,8 +82,13 @@ _C_HEAD = '''\
     #define NOMINMAX
     #endif
     #include <windows.h>
+    #include <string.h>
     static void *_ptp_libm(const char *name) {
         HMODULE crt = GetModuleHandleA("ucrtbase.dll");
+        /* Python had formulas of its own for these. */
+        if (PY_VERSION_HEX < 0x030C0000 && !strcmp(name, "log2")) return NULL;
+        if (PY_VERSION_HEX < 0x030B0000 && !strcmp(name, "log1p")) return NULL;
+        if (PY_VERSION_HEX < 0x030B0000 && !strcmp(name, "expm1")) return NULL;
         return crt ? (void *)GetProcAddress(crt, name) : NULL;
     }
     #define _PTP_LIBM(name) _ptp_libm(#name)
