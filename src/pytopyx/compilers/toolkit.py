@@ -13,7 +13,6 @@ from pathlib import Path
 from typing import Iterable, Iterator, List, Optional
 
 from .discovery import Compiler, CompilerError, PythonEnv
-from ..parallel import MARK
 from ..proc import run_tool
 
 
@@ -476,22 +475,6 @@ def _msvc_env(cl: Path) -> "dict[str, str]":
                 raise CompilerError(f"vcvarsall.bat failed for {cl}")
             _msvc_envs[cl] = env
         return _msvc_envs[cl]
-
-
-def _needs_openmp(c_file: Path) -> bool:
-    """Was *c_file* made from a translation with parallel loops?"""
-    return MARK.encode() in c_file.read_bytes()
-
-
-#: MinGW: put the OpenMP runtime into the binary, so no DLL has to be shipped.
-_STATIC_OPENMP = (
-    "-static-libgcc", "-Wl,-Bstatic", "-lgomp", "-lwinpthread", "-Wl,-Bdynamic",
-)
-
-_NO_OPENMP = (
-    "\nThe code has parallel loops, which need a gcc with OpenMP (libgomp). "
-    "Use another compiler or build without --parallel."
-)
 
 
 def _run_cl(cl: Path, args: "list[str]"):

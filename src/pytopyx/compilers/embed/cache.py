@@ -52,7 +52,6 @@ _TRANSLATE_IMPL = (
     "arrays.py",
     "dense.py",
     "libm.py",
-    "parallel.py",
     "boxing.py",
     "generator.py",
     "optimize.py",
@@ -167,7 +166,7 @@ def graph_impl_digest() -> "Optional[str]":
 # ---------------------------------------------------------------------------
 
 def _translate_key(
-    src: Path, name: str, vroot: str, is_main: bool, impl: str, parallel: bool = False
+    src: Path, name: str, vroot: str, is_main: bool, impl: str
 ) -> str:
     return _ccache_key(
         "translate",
@@ -176,19 +175,17 @@ def _translate_key(
         vroot or "",
         "main" if is_main else "mod",
         impl,
-        "parallel" if parallel else "",
     )
 
 
 def translate_cached(
-    src: Path, name: str, vroot: str, is_main: bool, parallel: bool = False
+    src: Path, name: str, vroot: str, is_main: bool
 ) -> "Optional[Tuple[str, Dict[str, str]]]":
     """Return the cached ``(pyx text, pxd map)`` for a module, or None."""
     impl = translate_impl_digest()
     if impl is None:
         return None
-    cached = _ccache_get(
-        "pyx", _translate_key(src, name, vroot, is_main, impl, parallel))
+    cached = _ccache_get("pyx", _translate_key(src, name, vroot, is_main, impl))
     if cached is None:
         return None
     try:
@@ -213,13 +210,12 @@ def translate_store(
     is_main: bool,
     pyx: str,
     pxds: "Dict[str, str]",
-    parallel: bool = False,
 ) -> None:
     """Persist a translation result so later builds can skip the AST passes."""
     impl = translate_impl_digest()
     if impl is None:
         return
-    key = _translate_key(src, name, vroot, is_main, impl, parallel)
+    key = _translate_key(src, name, vroot, is_main, impl)
     payload = marshal.dumps({"pyx": pyx, "pxds": dict(pxds)})
     with tempfile.NamedTemporaryFile(
         prefix="ptp-pyxcache-", suffix=".bin", delete=False

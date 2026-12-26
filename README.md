@@ -168,7 +168,6 @@ python -m pytopyx input.py output.pyx --config external.json
 | `--config JSON` | JSON config with `cdef extern` / `cimport` declarations to prepend |
 | `--no-cdef-class` | disable automatic promotion of eligible classes to `cdef class` |
 | `--exact` | ignore type annotations, as Python does; also for `build` (see [Two modes](#two-modes)) |
-| `--parallel` | share loops over numpy arrays among the CPU cores; also for `build` and `embed` (see [Parallel loops](#parallel-loops)) |
 | `--strict` | exit with status 1 if any construct was left untyped or skipped |
 | `--quiet` | do not print the annotation summary to the console |
 | `--verbose` | also print the detailed log lines to the console |
@@ -227,7 +226,6 @@ python -m pytopyx build api.py --compiler C:\w64devkit\bin\gcc.exe
 | `-o, --out DIR` | output directory for the `.pyd` (default: `./build`) |
 | `--prefer gcc\|cl` | preferred compiler kind when several are available (default `gcc`) |
 | `--compiler PATH` | use this exact C compiler executable instead of auto-detection |
-| `--parallel` | share loops over numpy arrays among the CPU cores (see [Parallel loops](#parallel-loops)) |
 | `--no-ccache` | compile again even if the same `.py` code was built before |
 
 The `build` subcommand **auto-discovers a C compiler** on the machine:
@@ -301,7 +299,6 @@ python -m pytopyx embed demo/json-viewer/run.py -o dist \
 | `--prefer gcc\|cl` | preferred compiler kind when several are available (default `gcc`) |
 | `--compiler PATH` | use this exact C compiler executable instead of auto-detection |
 | `--jobs N` | number of parallel Cython/gcc workers (default: CPU count; `1` disables parallelism) |
-| `--parallel` | share loops over numpy arrays among the CPU cores, needs MinGW gcc (see [Parallel loops](#parallel-loops)) |
 | `--no-ccache` | disable the persistent compile cache (`%LOCALAPPDATA%\pytopyx\cc`) and rebuild every module from scratch |
 
 ### Combining flags into a real command
@@ -792,7 +789,7 @@ if _ptp_is_array(a, 'f', 2, -1, False) and _ptp_is_array(b, 'f', 2, -1, False):
 * Slices, method calls and `return a` use the array object itself.
 
 `python tooling/bench.py` compares the speed with CPython and with code typed by
-hand, `--parallel` adds a column for parallel loops.
+hand.
 
 ### Functions of `math`
 
@@ -807,36 +804,6 @@ hand, `--parallel` adds a column for parallel loops.
   same exception.
 * `hypot`, `floor`, `ceil` and the other functions are still called through Python.
 * With default annotations `x ** 2` of a `float` local may differ in the last digit.
-
-### Parallel loops
-
-With `--parallel` a loop `for i in range(...)` over array arguments runs on several
-cores (OpenMP) if that cannot change the result:
-
-* It is in the body for contiguous arrays, where indexes need no checks, and consists
-  of arithmetic, array elements, `math` functions, `min`, `max`, `abs`, `if` and loops.
-* What is assigned to a variable is used in the same iteration only. Counting ints
-  (`hits += 1`) is fine.
-* An array that is written is used at one place that belongs to the iteration, such as
-  `p[i, 0]` or `c[i, j]`. `p[i - 1]` next to `p[i] = ...` is not, and neither is
-  `a[y * w + x]`.
-* `s += a[i]` with floats is not shared: another order of the additions changes the last
-  digits. A sum inside an outer parallel loop is fine.
-
-On entry the program checks that the written arrays do not overlap the others and that
-there is enough work, about 2 million simple operations. Otherwise the ordinary loop
-runs. If an iteration would raise an exception, the arrays get their old contents back
-and the ordinary loop runs, so the exception and the arrays are the same as in Python.
-
-* One core stays free, because a loop waits for its slowest thread. `OMP_NUM_THREADS`
-  sets another number. If other programs keep more cores busy, set a smaller one:
-  otherwise the loop may take longer than without threads.
-* Other Python threads run during such a loop and must not change its arrays.
-* On Linux, processes started with `fork` run the ordinary loops.
-* gcc puts the OpenMP library into the result. A module built with MSVC needs
-  `vcomp140.dll` from the Visual C++ Redistributable, and `embed` needs gcc.
-* Compile a translated `.pyx` with `-fopenmp` (`/openmp`). Without it the ordinary loops
-  run.
 
 ### Two modes
 
@@ -948,7 +915,6 @@ PytoPyx/
 │   ├── arrays.py          # second function bodies for numpy array arguments
 │   ├── dense.py           # bodies without index checks for contiguous arrays
 │   ├── libm.py            # math functions called in C
-│   ├── parallel.py        # loops shared among threads (--parallel)
 │   ├── boxing.py          # keeps Python semantics where C arithmetic differs
 │   ├── inferencer.py      # type heuristics of the Rust backend
 │   ├── generator.py       # AST pass 2: PyxGenerator (emits .pyx source)

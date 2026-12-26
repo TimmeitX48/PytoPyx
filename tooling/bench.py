@@ -3,7 +3,6 @@
 
     python tooling/bench.py                      CPython, PytoPyx, typed by hand
     python tooling/bench.py --old ../PytoPyx-old also another PytoPyx checkout
-    python tooling/bench.py --parallel           also PytoPyx --parallel
     python tooling/bench.py --csv results.csv    also write the table to a file
 
 Every call gets fresh copies of the same inputs; copying is not measured.  The
@@ -33,7 +32,6 @@ SAMPLES = REPO / "tests" / "samples" / "bench"
 sys.path.insert(0, str(REPO / "src"))
 
 from pytopyx.compilers import build_pyd, find_compiler  # noqa: E402
-from pytopyx.parallel import MARK  # noqa: E402
 
 
 def load(name: str, path: Path):
@@ -43,13 +41,12 @@ def load(name: str, path: Path):
     return module
 
 
-def translate(source: Path, checkout: Path, out: Path, *options: str) -> Path:
+def translate(source: Path, checkout: Path, out: Path) -> Path:
     """Translate *source* with the PytoPyx found in *checkout*."""
     out.mkdir(parents=True, exist_ok=True)
     pyx = out / f"{source.stem}.pyx"
     subprocess.run(
-        [sys.executable, "-m", "pytopyx", str(source), str(pyx), "--no-log", "--quiet",
-         *options],
+        [sys.executable, "-m", "pytopyx", str(source), str(pyx), "--no-log", "--quiet"],
         env={**os.environ, "PYTHONPATH": str(checkout.resolve() / "src")}, check=True,
     )
     return pyx
@@ -63,9 +60,8 @@ def build(pyx: Path, out: Path):
     c_file = out / f"{pyx.stem}.c"
     binary = out / (pyx.stem + sysconfig.get_config_var("EXT_SUFFIX"))
     subprocess.run([sys.executable, "-m", "cython", "-3", str(pyx), "-o", str(c_file)], check=True)
-    openmp = ["-fopenmp"] if MARK.encode() in c_file.read_bytes() else []
     subprocess.run(
-        [os.environ.get("CC", "cc"), *openmp, "-shared", "-fPIC", "-O2", "-DNDEBUG", "-ffp-contract=off",
+        [os.environ.get("CC", "cc"), "-shared", "-fPIC", "-O2", "-DNDEBUG", "-ffp-contract=off",
          f"-I{sysconfig.get_path('include')}", str(c_file), "-o", str(binary), "-lm"],
         check=True,
     )
@@ -137,7 +133,6 @@ def main() -> int:
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--rounds", type=int, default=11, help="calls per variant (default: 11)")
     parser.add_argument("--old", type=Path, metavar="DIR", help="PytoPyx checkout to compare with")
-    parser.add_argument("--parallel", action="store_true", help="measure --parallel as well")
     parser.add_argument("--csv", type=Path, metavar="FILE", help="write the table to FILE")
     args = parser.parse_args()
     if args.rounds < 1:
@@ -147,13 +142,8 @@ def main() -> int:
     if sys.platform == "win32" and find_compiler() is None:
         parser.error("no C compiler found")
 
-    names = ["python", "pytopyx", "manual"]
-    ratios = ["python"]
-    for name, wanted in (("old", args.old), ("parallel", args.parallel)):
-        if wanted:
-            names.append(name)
-            ratios.append(name)
-    rows = [["task", *names, *(f"{n}/pytopyx" for n in ratios)]]
+    names = ["python", "pytopyx", "manual"] + (["old"] if args.old else [])
+    rows = [["task", *names, "python/pytopyx", *(["old/pytopyx"] if args.old else [])]]
     order = random.Random(17)
     # Windows keeps loaded modules locked until the program ends.
     work = tempfile.TemporaryDirectory(
@@ -166,13 +156,9 @@ def main() -> int:
         print(" ".join(f"{h:>15}" for h in rows[0]))
         for name, tasks in inputs(originals["benchmarks"]).items():
             variants = {"python": originals[name], "manual": manual}
-            for key, checkout, *options in (
-                ("pytopyx", REPO), ("old", args.old),
-                ("parallel", args.parallel and REPO, "--parallel"),
-            ):
+            for key, checkout in (("pytopyx", REPO), ("old", args.old)):
                 if checkout:
-                    pyx = translate(
-                        SAMPLES / f"{name}.py", checkout, tmp / key / "pyx", *options)
+                    pyx = translate(SAMPLES / f"{name}.py", checkout, tmp / key / "pyx")
                     variants[key] = build(pyx, tmp / key)
             for task, call in tasks.items():
                 funcs = {n: getattr(variants[n], task) for n in names if hasattr(variants[n], task)}
@@ -186,7 +172,7 @@ def main() -> int:
                         times[n].append(ms)
                 medians = {n: statistics.median(t) for n, t in times.items()}
                 row = [task, *(f"{medians[n]:.3f}" if n in medians else "" for n in names)]
-                row += [f"{medians[n] / medians['pytopyx']:.2f}" for n in ratios
+                row += [f"{medians[n] / medians['pytopyx']:.2f}" for n in ("python", "old")
                         if n in medians]
                 rows.append(row)
                 print(" ".join(f"{c:>15}" for c in row), flush=True)

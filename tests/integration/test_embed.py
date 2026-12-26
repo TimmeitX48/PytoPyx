@@ -564,30 +564,3 @@ def test_windowed_program_shows_its_error(tmp_path):
         assert run.wait(20) == 1
     finally:
         run.kill()
-
-
-@pytest.mark.skipif(not (_has_compiler and _cython3), reason="need compiler + Cython")
-def test_parallel_loops(tmp_path):
-    """The threads work in the program, and need no DLL of gcc."""
-    pytest.importorskip("numpy")
-    compiler = find_compiler()
-    if compiler.kind != "gcc":
-        pytest.skip("needs MinGW gcc")
-    src = tmp_path / "blur.py"
-    src.write_text(
-        "import numpy as np\n"
-        "def blur(a, b):\n"
-        "    for i in range(1, a.shape[0] - 1):\n"
-        "        for j in range(1, a.shape[1] - 1):\n"
-        "            b[i, j] = (a[i-1, j] + a[i+1, j] + a[i, j-1] + a[i, j+1]) / 4\n"
-        "    return b\n"
-        "a = np.arange(1000000.0).reshape(1000, 1000) ** 0.5\n"
-        "b = blur(a, np.zeros((1000, 1000)))\n"
-        "c = (a[:-2, 1:-1] + a[2:, 1:-1] + a[1:-1, :-2] + a[1:-1, 2:]) / 4\n"
-        "print('same' if (b[1:-1, 1:-1] == c).all() else 'different')\n", encoding="utf-8")
-    exe = build_embed([str(src)], str(tmp_path / "out"), parallel=True)
-    run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=120)
-    assert run.stdout.split() == ["same"], run.stderr
-    code = exe.read_bytes()
-    assert b"GOMP_SPINCOUNT" in code  # the OpenMP library of gcc
-    assert b"libgomp-1.dll" not in code and b"libwinpthread-1.dll" not in code

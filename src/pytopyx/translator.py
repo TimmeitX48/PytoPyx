@@ -89,9 +89,7 @@ class Translator:
     ``trust_annotations`` treats ``float`` annotations as a promise about the
     values (see :mod:`pytopyx.prover`); with ``False`` the output behaves
     exactly like the source.  ``cross_module`` allows static ``cimport`` of
-    sibling modules, which requires those to be compiled too.  ``parallel``
-    shares loops among threads where the result cannot change (see
-    :mod:`pytopyx.parallel`); the C code then needs OpenMP.
+    sibling modules, which requires those to be compiled too.
     """
 
     def __init__(
@@ -105,9 +103,7 @@ class Translator:
         uncondition_main_guard: bool = False,
         trust_annotations: bool = True,
         cross_module: bool = True,
-        parallel: bool = False,
     ) -> None:
-        self.parallel = parallel
         self.trust_annotations = trust_annotations
         self.cross_module = cross_module
         self.backend = backend
@@ -118,7 +114,6 @@ class Translator:
             logger=logger,
             enable_cdef_class=enable_cdef_class,
             uncondition_main_guard=uncondition_main_guard,
-            parallel=parallel,
         )
         self.logger = logger
         self.absolutize_relative = absolutize_relative
@@ -220,7 +215,6 @@ class Translator:
             source_path=source,
             absolutize_relative=self.absolutize_relative,
             uncondition_main_guard=self.uncondition_main_guard,
-            parallel=self.parallel,
         )
         if config is not None:
             self.generator.declared = set(re.findall(r"\w+", config.render_prelude() or ""))
