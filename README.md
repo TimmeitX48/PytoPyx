@@ -24,7 +24,7 @@ Unpack the archive and run `pytopyx-gui.exe` or `pytopyx.exe`.
 
 ## Quick start
 
-Use Python 3.9+ with a virtual environment activated. The last command translates
+Use Python 3.10+ with a virtual environment activated. The last command translates
 a [sample from this repository](tests/samples/bench/benchmarks.py) into `benchmarks.pyx` in the project root.
 
 ```bash
