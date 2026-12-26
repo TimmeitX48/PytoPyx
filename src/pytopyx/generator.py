@@ -22,7 +22,14 @@ from typing import Dict, List, Optional, Set
 
 from .boxing import OBJECT_MARK, Boxer
 from .models import Annotation, TypeInfo
-from .prover import _CTYPE, _CYTHON_TYPE_KEYWORDS, FuncNode, ProvenTypes
+from .prover import (
+    _CTYPE,
+    _CYTHON_TYPE_KEYWORDS,
+    MAX_EXACT,
+    FastBody,
+    FuncNode,
+    ProvenTypes,
+)
 
 #: Compiler directives every generated module starts with.
 #:
@@ -211,6 +218,8 @@ class PyxGenerator:
             )
             decls.append(self._line(f"cdef {_CTYPE[kind]} {name}{comment}"))
         at = 1 if ast.get_docstring(node, clean=False) is not None else 0
+        if facts.fast is not None:
+            decls += self._fast_body(facts.fast, qual, skip=at)
         node.body[at:at] = decls
 
         if facts.as_cpdef:
@@ -221,8 +230,34 @@ class PyxGenerator:
                 qual, ret.strip() or "object", "function return value", qual, "cpdef"
             )
             self._log(f"function '{qual}' emitted as 'cpdef'")
-        elif not facts.kinds and self._returns_value(node):
+        elif not (
+            facts.kinds or facts.fast or facts.object_counters
+        ) and self._returns_value(node):
             self.warnings.append(f"function '{qual}': nothing could be typed")
+
+    def _fast_body(self, fast: FastBody, qual: str, skip: int) -> List[ast.stmt]:
+        """Declarations and the ``if`` that runs *fast* when it applies."""
+        out: List[ast.stmt] = []
+        for cvar, name in fast.renamed.items():
+            kind = fast.facts.kinds[cvar]
+            comment = self._annotate(
+                name, _CTYPE[kind], fast.facts.infos[cvar].reason, qual,
+                "loop_var" if kind == "index" and name not in fast.checks else "cdef",
+            )
+            out.append(self._line(f"cdef {_CTYPE[kind]} {cvar}{comment}"))
+        small = "type({0}) is int and -%d <= {0} <= %d" % (MAX_EXACT, MAX_EXACT)
+        tests = {
+            "float": "type({0}) is float",
+            "int": small,
+            "number": f"(type({{0}}) is float or {small})",
+        }
+        test = " and ".join(tests[t].format(n) for n, (_, t) in fast.checks.items())
+        body = [ast.parse(f"{c} = {n}").body[0] for n, (c, _) in fast.checks.items()]
+        body += fast.node.body[skip:]
+        if fast.falls_through:
+            body.append(ast.Return(None))
+        out.append(ast.If(ast.parse(test, mode="eval").body, body, []))
+        return out
 
     @staticmethod
     def _returns_value(node) -> bool:

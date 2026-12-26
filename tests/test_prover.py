@@ -85,7 +85,10 @@ def test_containers():
 
 class TestLoopCounter:
     def test_typed(self):
-        assert types("for i in range(9):\n    print(i)") == {"i": "Py_ssize_t"}
+        assert types("for i in range(9):\n    z[i] = 0") == {"i": "Py_ssize_t"}
+
+    def test_assigned_to_an_unused_name(self):
+        assert types("for i in range(9):\n    last = i") == {}
 
     @pytest.mark.parametrize(
         "body",
@@ -96,6 +99,8 @@ class TestLoopCounter:
             "for i in range(10 ** 30):\n    break".replace("10 ** 30", str(10**30)),
             "for i in range(y, 9):\n    pass",
             "for i in y:\n    pass",
+            "for i in range(9):\n    print(i)",
+            "for i in range(9):\n    while y * i < y + i:\n        z[i] = 0",
         ],
     )
     def test_not_typed(self, body):

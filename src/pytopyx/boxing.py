@@ -17,7 +17,7 @@ from __future__ import annotations
 import ast
 from typing import Dict, List, Optional, Tuple
 
-from .prover import INT64, MAX_LEN, FunctionFacts, FuncNode, ProvenTypes, const_int
+from .prover import INT64, MAX_EXACT, MAX_LEN, FunctionFacts, FuncNode, ProvenTypes, const_int
 
 #: Marker call, printed as ``<object>(...)`` by the generator.
 OBJECT_MARK = "__ptp_object__"
@@ -52,6 +52,10 @@ class Boxer(ast.NodeTransformer):
         self._defaults(node.args)
         saved, self.facts = self.facts, node._ptp_facts
         node.body = self._stmts(node.body)
+        fast = node._ptp_facts.fast
+        if fast is not None:
+            self.facts = fast.facts
+            fast.node.body = self._stmts(fast.node.body)
         self.facts = saved
         return node
 
@@ -153,6 +157,17 @@ class Boxer(ast.NodeTransformer):
                     ]
         return node
 
+    def visit_Compare(self, node):
+        node = self.generic_visit(node)
+        parts = [node.left, *node.comparators]
+        if any(self.ckind(x) == "double" for x in parts):
+            # C would round such an int to a double before comparing.
+            parts = [
+                boxed(x) if abs(const_int(x) or 0) > MAX_EXACT else x for x in parts
+            ]
+            node.left, node.comparators = parts[0], parts[1:]
+        return node
+
     # -- arithmetic --------------------------------------------------------------
     def visit_BinOp(self, node):
         node = self.generic_visit(node)
@@ -211,7 +226,10 @@ class Boxer(ast.NodeTransformer):
             # C pow() may differ from Python's in the last digit; acceptable
             # only for the explicit numeric mode and a plain exponent.
             e = const_int(right)
-            return self.types.trust and a == "double" and e is not None and e >= 0
+            return (
+                self.types.trust and not self.facts.checked
+                and a == "double" and e is not None and e >= 0
+            )
         if isinstance(op, (ast.Add, ast.Sub, ast.Mult, ast.Div)) and "double" in (a, b):
             return True
         if "double" in (a, b):

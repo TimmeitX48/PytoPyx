@@ -88,9 +88,9 @@ def test_annotated_function_compiles(tmp_path):
         "def add(a: float, b: float):\n"
         "    return a + b\n"
         "def main():\n"
-        "    total = 0\n"
+        "    total = 0.0\n"
         "    for i in range(50):\n"
-        "        total += i\n"
+        "        total += i * 0.5\n"
         "    return total\n"
     )
     path = tmp_path / "annotated.py"

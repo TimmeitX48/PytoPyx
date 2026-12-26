@@ -25,11 +25,19 @@ arguments, ``cpdef`` functions, ``cdef class`` attributes and typed numpy
 
 Integers are never typed as C integers outside loop counters: Python ints do
 not overflow, C ints do.
+
+A counter that is mostly combined with Python objects stays an object as well:
+converting it at every use costs more than the typed loop saves.
+
+Arguments have no known type, so a function that calculates with them gets a
+second body (:class:`_Specializer`).  It runs when the arguments turn out to be
+exact floats or small ints; any other call takes the ordinary body.
 """
 
 from __future__ import annotations
 
 import ast
+import copy
 from typing import Dict, Iterator, List, Optional, Set, Tuple
 
 from .models import ClassInfo, FunctionInfo, TypeInfo
@@ -61,6 +69,9 @@ INT64 = 2**63 - 1
 MAX_ITERATIONS = 2**48
 #: upper bound of ``len()``: a Py_ssize_t, kept one bit below the limit.
 MAX_LEN = 2**62
+
+#: ints below this limit convert to double exactly.
+MAX_EXACT = 2**53 - 1
 
 UNKNOWN = "?"
 _CTYPE = {
@@ -360,6 +371,25 @@ class FunctionFacts:
         #: name of the instance argument when the class has typed attributes.
         self.self_name: Optional[str] = None
         self.self_attrs: Set[str] = set()
+        #: a range() counter is left untyped because that is faster.
+        self.object_counters = False
+        #: these are the facts of a :class:`FastBody`.
+        self.checked = False
+        #: the second body of the function, for arguments of known types.
+        self.fast: Optional["FastBody"] = None
+
+
+class FastBody:
+    """A copy of a function's body that runs if its arguments pass a check."""
+
+    def __init__(self, node: ast.AST, facts: FunctionFacts) -> None:
+        self.node = node
+        self.facts = facts
+        #: argument -> (C variable, "float", "int" or "number")
+        self.checks: Dict[str, Tuple[str, str]] = {}
+        #: C variables that the ordinary body does not have -> source name
+        self.renamed: Dict[str, str] = {}
+        self.falls_through = True
 
 
 class ProvenTypes:
@@ -424,6 +454,8 @@ class ProvenTypes:
                     self.c_functions[f.node.name] = f.returns_float
             if self.c_functions == before:
                 break
+        for f in self._facts:
+            f.fast = _Specializer(self, f).build()
         self._publish()
         return self
 
@@ -690,6 +722,16 @@ class ProvenTypes:
                 for n, k in f.kinds.items()
             }
             self.scopes[f.qual] = f.infos
+            if f.fast is not None:
+                cvars = {c for c, _ in f.fast.checks.values()}
+                f.fast.facts.infos = {
+                    n: TypeInfo(
+                        _CTYPE[k],
+                        "argument, checked on entry" if n in cvars else _REASON[k],
+                        kind="var",
+                    )
+                    for n, k in f.fast.facts.kinds.items()
+                }
 
     def is_builtin(self, name: str) -> bool:
         """Does a module-level lookup of *name* certainly find the builtin?"""
@@ -699,9 +741,21 @@ class ProvenTypes:
 class _FunctionProver:
     """Computes the :class:`FunctionFacts` of a single function."""
 
-    def __init__(self, owner: ProvenTypes, facts: FunctionFacts) -> None:
+    def __init__(
+        self,
+        owner: ProvenTypes,
+        facts: FunctionFacts,
+        checked: Optional[Dict[str, str]] = None,
+        exact: Optional[Dict[str, str]] = None,
+    ) -> None:
         self.owner = owner
         self.facts = facts
+        #: C copies of arguments whose type was checked: name -> kind.
+        self.checked = checked or {}
+        #: Python objects of a known type: name -> kind.
+        self.exact = exact or {}
+        #: range() counters that are better left as Python objects.
+        self.object_counters: Set[str] = set()
         self.node = facts.node
         self.captured: Set[str] = set()
         self.nodes = list(own_nodes(self.node.body, self.captured))
@@ -788,7 +842,7 @@ class _FunctionProver:
         for name, values in self.bindings.items():
             if any(v is None for v in values):
                 banned.add(name)
-        typed_params = self._float_params() - banned
+        typed_params = (self._float_params() | set(self.checked)) - banned
         banned |= params - typed_params
         for n, _ in self.nodes:
             if isinstance(n, ast.Call) and isinstance(n.func, ast.Name):
@@ -814,7 +868,15 @@ class _FunctionProver:
             end = flow.run(self.node.body, typed & params)
             bad = flow.bad | {n for n in typed if not self._uses_ok(n)}
             if not bad:
-                break
+                slow = {
+                    n for n in typed
+                    if self.env[n] == "index" and n not in self.checked
+                    and self._object_cost(n) > 0
+                }
+                if not slow:
+                    break
+                self.object_counters |= slow
+                continue
             banned |= bad
             typed_params -= bad
 
@@ -823,8 +885,13 @@ class _FunctionProver:
         facts.typed_args = {
             a.arg: "double" for a in _args_of(self.node) if a.arg in typed_params and a.arg in typed
         }
+        self.falls_through = end is not None
+        facts.object_counters = bool(self.object_counters)
         for name in typed:
-            if self.env[name] == "index":
+            if name in self.checked:
+                if self.env[name] == "index":
+                    facts.intervals[name] = -MAX_EXACT, MAX_EXACT
+            elif self.env[name] == "index":
                 facts.intervals[name] = self._index_interval(name)
         returns = [n for n, _ in self.nodes if isinstance(n, ast.Return)]
         facts.returns_float = bool(
@@ -860,7 +927,7 @@ class _FunctionProver:
         """Least fixpoint of the kinds of all local names."""
         env = self.env = {n: None for n in self.bindings}
         for n in sorted(typed_params):
-            env[n] = "float"
+            env[n] = self.checked.get(n, "float")
         for n in banned:
             env[n] = UNKNOWN
         changed = True
@@ -896,11 +963,113 @@ class _FunctionProver:
 
     def _uses_ok(self, name: str) -> bool:
         kind = self.env[name]
-        if kind == "index":
+        if kind == "index" and name not in self.checked:
             return all(self._inside_own_loop(u, name) for u in self._loads(name))
         if kind in ("mv1", "mv2"):
             return all(self._buffer_use_ok(u, kind) for u in self._loads(name))
         return True
+
+    def _object_cost(self, name: str) -> float:
+        """Above zero if most uses of a counter need it as a Python object.
+        A use inside an inner loop counts ten times as much, one that depends
+        on a condition half as much."""
+        cost = 0.0
+        for use in self._loads(name):
+            weight = 1.0
+            child, node = use, self.parent.get(id(use))
+            while node is not None:
+                if isinstance(node, ast.While) or (
+                    isinstance(node, ast.For) and child is not node.iter
+                ):
+                    weight *= 10
+                elif isinstance(node, ast.If) and child is not node.test:
+                    weight /= 2
+                child, node = node, self.parent.get(id(node))
+            cost += -weight if self.in_c(use) else weight
+        return cost
+
+    def _is_c(self, node: ast.AST) -> bool:
+        """Is the value of *node* a C number in the generated code?"""
+        if isinstance(node, ast.Constant):
+            return type(node.value) is float or const_int(node) is not None
+        if isinstance(node, ast.Name):
+            return node.id not in self.exact and self.env.get(node.id) in (
+                "float", "index")
+        if isinstance(node, ast.UnaryOp):
+            return isinstance(node.op, (ast.USub, ast.UAdd)) and self._is_c(node.operand)
+        if isinstance(node, ast.BinOp):
+            return (
+                isinstance(node.op, (ast.Add, ast.Sub, ast.Mult, ast.Div))
+                and self._is_c(node.left) and self._is_c(node.right)
+            )
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            return node.func.id in ("len", "ord", "float") and self._builtin(node.func.id)
+        if isinstance(node, ast.Subscript):
+            return self.kind(node.value) in ("mv1", "mv2")
+        return False
+
+    def in_c(self, use: ast.AST) -> bool:
+        """Can the C value of *use* be used without making it an object?"""
+        child, parent = use, self.parent.get(id(use))
+        while parent is not None:
+            if isinstance(parent, ast.UnaryOp):
+                if isinstance(parent.op, ast.Not):
+                    return True
+                if isinstance(parent.op, ast.Invert):
+                    return False
+            elif isinstance(parent, ast.BinOp):
+                other = parent.right if parent.left is child else parent.left
+                if not self._is_c(other):
+                    return False
+                if not isinstance(parent.op, (ast.Add, ast.Sub, ast.Mult, ast.Div)):
+                    return False
+                if "float" in (self.kind(child), self.kind(other)):
+                    return True
+                if isinstance(parent.op, ast.Div):
+                    return True
+                if isinstance(parent.op, ast.Mult) and const_int(other) is None:
+                    return False  # may leave 64 bits, so Python multiplies
+            elif isinstance(parent, ast.Compare):
+                return all(
+                    self._is_c(x) for x in (parent.left, *parent.comparators)
+                    if x is not child
+                ) and not any(
+                    isinstance(op, (ast.In, ast.NotIn, ast.Is, ast.IsNot))
+                    for op in parent.ops
+                )
+            elif isinstance(parent, ast.Subscript):
+                return parent.slice is child and self.kind(parent.value) != "dict"
+            elif isinstance(parent, ast.Slice):
+                return True
+            elif isinstance(parent, ast.Tuple):
+                g = self.parent.get(id(parent))
+                return (
+                    isinstance(g, ast.Subscript) and g.slice is parent
+                    and self.kind(g.value) == "mv2"
+                )
+            elif isinstance(parent, ast.Call):
+                f = parent.func
+                return (
+                    isinstance(f, ast.Name) and f.id in ("float", "range")
+                    and self._builtin(f.id)
+                )
+            elif isinstance(parent, (ast.If, ast.While, ast.IfExp)):
+                return parent.test is child
+            elif isinstance(parent, ast.Assign):
+                return self.kind(child) == "float" and all(
+                    isinstance(t, ast.Name) and self.env.get(t.id) == "float"
+                    for t in parent.targets
+                )
+            elif isinstance(parent, ast.AugAssign):
+                return (
+                    isinstance(parent.target, ast.Name)
+                    and self.env.get(parent.target.id) == "float"
+                    and isinstance(parent.op, (ast.Add, ast.Sub, ast.Mult, ast.Div))
+                )
+            else:
+                return False
+            child, parent = parent, self.parent.get(id(parent))
+        return False
 
     def _inside_own_loop(self, use: ast.AST, name: str) -> bool:
         child, parent = use, self.parent.get(id(use))
@@ -952,14 +1121,16 @@ class _FunctionProver:
         if not self._builtin("range"):
             return UNKNOWN
         args = loop.iter.args
+        if loop.target.id in self.object_counters:
+            return "int"
         for a in args:
             v = const_int(a)
             if v is not None and abs(v) > INT64 // 2:
-                return UNKNOWN
+                return "int"
         if len(args) == 3 and not const_int(args[2]):
-            return UNKNOWN
+            return "int"
         if len(args) >= 2 and self._interval(args[0]) is None:
-            return UNKNOWN
+            return "int"
         return "index"
 
     def _index_interval(self, name: str) -> Tuple[int, int]:
@@ -1013,8 +1184,11 @@ class _FunctionProver:
                 return t.__name__
             return UNKNOWN
         if isinstance(node, ast.Name):
+            if node.id in self.exact:
+                return self.exact[node.id]
             if node.id in self.env:
-                return self.env[node.id]
+                k = self.env[node.id]
+                return "int" if k == "index" else k
             if node.id not in self.facts.shadow:
                 if self.owner.math_direct.get(node.id) in _MATH_CONST:
                     return "float"
@@ -1240,3 +1414,223 @@ class _FunctionProver:
             ):
                 return "mv2"
         return UNKNOWN
+
+
+# ----------------------------------------------------------------------
+# A second body for arguments of known types
+# ----------------------------------------------------------------------
+
+class _Rename(ast.NodeTransformer):
+    """Rename variables; *only* limits it to the given ``Name`` nodes."""
+
+    def __init__(self, names: Dict[str, str], only: Optional[Set[int]] = None) -> None:
+        self.names = names
+        self.only = only
+
+    def visit_Name(self, node: ast.Name) -> ast.Name:
+        if node.id in self.names and (self.only is None or id(node) in self.only):
+            node.id = self.names[node.id]
+        return node
+
+
+class _Specializer:
+    """Builds the :class:`FastBody` of a function, if it is worth having."""
+
+    #: larger functions are not duplicated.
+    MAX_NODES = 3000
+
+    def __init__(self, owner: ProvenTypes, facts: FunctionFacts) -> None:
+        self.owner = owner
+        self.facts = facts
+        self.node = facts.node
+        self.base = _FunctionProver(owner, facts)
+
+    def build(self) -> Optional[FastBody]:
+        node, facts, base = self.node, self.facts, self.base
+        if (
+            not isinstance(node, ast.FunctionDef)
+            or facts.typed_args or facts.as_cpdef or facts.self_name
+            or base.has_closure or base.is_generator
+            or getattr(node, "type_params", None)
+            or not all(base._builtin(n) for n in ("type", "int", "float"))
+            or len(base.nodes) > self.MAX_NODES
+            or any(
+                isinstance(n, (ast.Global, ast.Nonlocal, ast.Delete))
+                or isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+                and n.func.id in _NAMESPACE_CALLS
+                for n, _ in base.nodes
+            )
+        ):
+            return None
+        base._collect()
+        a = node.args
+        wanted: Dict[str, str] = {}
+        for p in [*a.posonlyargs, *a.args, *a.kwonlyargs]:
+            guess = self._guess(p)
+            if guess is not None and p.arg not in base.captured:
+                wanted[p.arg] = guess
+        while wanted:
+            fast, prover, useless = self._try(wanted)
+            if useless:
+                for name in useless:
+                    del wanted[name]
+                continue
+            return fast if self._pays_off(fast, prover) else None
+        return None
+
+    def _guess(self, param: ast.arg) -> Optional[str]:
+        """What an argument is, judging by how it is used."""
+        base = self.base
+        calculated = index = False
+        for n in base._loads(param.arg):
+            p = base.parent.get(id(n))
+            while isinstance(p, (ast.BinOp, ast.UnaryOp)):
+                calculated = True
+                n, p = p, base.parent.get(id(p))
+            calculated |= isinstance(p, (ast.Compare, ast.AugAssign))
+            index |= is_range_call(p) or (
+                isinstance(p, ast.Subscript) and p.slice is n
+            ) or isinstance(p, ast.Slice)
+        rebound = param.arg in base.bindings
+        if index or isinstance(param.annotation, ast.Name) and param.annotation.id == "int":
+            return None if rebound else "index"
+        if not calculated:
+            return None
+        if rebound and any(v is None for v in base.bindings[param.arg]):
+            return None
+        return "float"
+
+    def _try(self, wanted: Dict[str, str]):
+        """Analyse a copy of the function with the arguments *wanted* typed.
+        Returns the body, its prover and the arguments that gain nothing."""
+        used = _all_names(self.node)
+        cname = {}
+        for name in wanted:
+            c = name + "__c"
+            while c in used:
+                c += "c"
+            cname[name] = c
+        rebound = {n for n in wanted if n in self.base.bindings}
+
+        # First with every use taken from the C variable, ...
+        trial = copy.deepcopy(self.node)
+        _Rename(cname).visit(ast.Module(trial.body, []))
+        prover = self._prove(trial, wanted, cname, {})
+        useless = {n for n in wanted if cname[n] not in prover.facts.kinds}
+        if useless:
+            return None, prover, useless
+        in_c = {}
+        number = set()
+        for name in wanted:
+            uses = list(prover._loads(cname[name]))
+            in_c[name] = [prover.in_c(u) for u in uses]
+            if name not in rebound and not any(in_c[name]):
+                useless.add(name)
+            if wanted[name] == "float" and name not in rebound:
+                if all(self._same_for_int(prover, u) for u in uses):
+                    number.add(name)
+        if useless:
+            return None, prover, useless
+
+        # ... then with the original object wherever an object is needed.
+        body = copy.deepcopy(self.node)
+        only: Set[int] = set()
+        order = _FunctionProver(self.owner, FunctionFacts(body, self.facts.qual))
+        for name in wanted:
+            if name in rebound:
+                only.update(
+                    id(n) for n, _ in order.nodes
+                    if isinstance(n, ast.Name) and n.id == name
+                )
+            else:
+                only.update(
+                    id(u) for u, c in zip(order._loads(name), in_c[name]) if c
+                )
+        _Rename(cname, only).visit(ast.Module(body.body, []))
+        exact = {
+            n: "int" if k == "index" else "float" for n, k in wanted.items()
+            if n not in rebound and n not in number
+        }
+        prover = self._prove(body, wanted, cname, exact)
+        facts = prover.facts
+        useless = {n for n in wanted if cname[n] not in facts.kinds}
+        if useless:
+            return None, prover, useless
+
+        fast = FastBody(body, facts)
+        fast.falls_through = prover.falls_through
+        fast.checks = {
+            n: (cname[n], "int" if k == "index" else "number" if n in number else "float")
+            for n, k in wanted.items()
+        }
+        fast.renamed = {c: n for n, c in cname.items()}
+        # Both bodies share one set of variables, so a name with another type
+        # in this body needs a variable of its own.
+        own = {}
+        for name, kind in facts.kinds.items():
+            if name not in fast.renamed and self.facts.kinds.get(name) != kind:
+                own[name] = name + "__c"
+                while own[name] in used or own[name] in fast.renamed:
+                    own[name] += "c"
+        # The other way round: typed there, an object here.
+        for name in self.facts.kinds:
+            if name not in facts.kinds:
+                own[name] = name + "__o"
+                while own[name] in used:
+                    own[name] += "o"
+        _Rename(own).visit(ast.Module(body.body, []))
+        facts.kinds = {own.get(n, n): k for n, k in facts.kinds.items()}
+        facts.intervals = {own.get(n, n): v for n, v in facts.intervals.items()}
+        fast.renamed.update({c: n for n, c in own.items() if c in facts.kinds})
+        prover.env = {own.get(n, n): k for n, k in prover.env.items()}
+        return fast, prover, set()
+
+    def _prove(self, node, wanted, cname, exact) -> _FunctionProver:
+        facts = FunctionFacts(node, self.facts.qual)
+        facts.shadow = set(self.facts.shadow)
+        facts.is_nested = self.facts.is_nested
+        facts.checked = True
+        node.args.kwonlyargs = [
+            *node.args.kwonlyargs, *(ast.arg(cname[n]) for n in wanted)
+        ]
+        node.args.kw_defaults = [*node.args.kw_defaults, *(None for _ in wanted)]
+        node._ptp_facts = facts
+        prover = _FunctionProver(
+            self.owner, facts, {cname[n]: k for n, k in wanted.items()}, exact
+        )
+        prover.prove()
+        facts.typed_args = {}
+        return prover
+
+    @staticmethod
+    def _same_for_int(prover: _FunctionProver, use: ast.Name) -> bool:
+        """Does the use give the same result if an int was made a float?"""
+        p = prover.parent.get(id(use))
+        if isinstance(p, ast.BinOp):
+            other = p.right if p.left is use else p.left
+            return (
+                isinstance(p.op, (ast.Add, ast.Sub, ast.Mult, ast.Div))
+                and prover._is_c(other) and prover.kind(other) == "float"
+                and not any(
+                    isinstance(n, ast.Name) and n.id == use.id for n in ast.walk(other)
+                )
+            )
+        if isinstance(p, ast.Compare):
+            return prover.in_c(use)
+        if isinstance(p, ast.AugAssign):
+            return prover.in_c(use)
+        return False
+
+    def _pays_off(self, fast: FastBody, prover: _FunctionProver) -> bool:
+        """Is more calculated in C than in the ordinary body?"""
+        def score(p: _FunctionProver) -> int:
+            return sum(
+                isinstance(n, ast.BinOp) and p.kind(n) == "float" and p._is_c(n)
+                for n, _ in p.nodes
+            )
+
+        base = _FunctionProver(self.owner, FunctionFacts(self.node, self.facts.qual))
+        base.facts.shadow = set(self.facts.shadow)
+        base.prove()
+        loops = any(isinstance(n, (ast.For, ast.While)) for n, _ in prover.nodes)
+        return score(prover) >= score(base) + (2 if loops else 4)

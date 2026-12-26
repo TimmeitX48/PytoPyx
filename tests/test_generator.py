@@ -142,8 +142,33 @@ class TestBoxing:
 
     def test_loop_counter(self, gen):
         code = "def f(n):\n    s = 0\n    for i in range(n):\n        s += {}\n    return s"
-        assert "s += i * 2 + 1" in gen(code.format("i * 2 + 1"))
-        assert "<object>(i) * i" in gen(code.format("i * i"))
+        assert "s += n[i * 2 + 1]" in gen(code.format("n[i * 2 + 1]"))
+        assert "<object>(i) * i" in gen(code.format("(i * i, n[i], n[i], n[i])"))
+        # Only used as an object, so it stays one.
+        assert "cdef" not in gen(code.format("i * i"))
+
+
+class TestCheckedArguments:
+    LOOP = "def f(x, n):\n    y = 0.0\n    for i in range(n):\n        y = y * x + i / n\n    return y"
+
+    def test_second_body(self, gen):
+        out = gen(self.LOOP)
+        assert "cdef double x__c" in out and "cdef Py_ssize_t n__c" in out
+        assert "y__c = y__c * x__c + i__c / n__c" in out
+        assert "y = y * x + i / n" in out  # for any other argument
+
+    @pytest.mark.parametrize(
+        "code",
+        [
+            "def f(a, b):\n    return a + b",
+            LOOP.replace("return y", "return locals()"),
+            LOOP.replace("return y", "return lambda: y"),
+            LOOP.replace("return y", "yield y"),
+            LOOP.replace("def f", "type = 1\ndef f"),
+        ],
+    )
+    def test_not_worth_it_or_not_possible(self, gen, code):
+        assert "__c" not in gen(code)
 
 
 class TestRuntimeNames:

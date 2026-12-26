@@ -166,6 +166,31 @@ def groups():
         pass
     return return_value
 
+def series(x, n):
+    y = 0.0
+    out = []
+    for i in range(n):
+        y = y * x + i / n - x * x
+        if y > 1e6:
+            return y, x, out
+        out.append(x)
+    return y, n, out
+
+def newton(a, steps=5):
+    """Rebinds its own argument."""
+    x = a
+    for _ in range(steps):
+        a = 0.5 * (x + a / x)
+        x -= (x * x - a) / (2.0 * x)
+    return a, x
+
+def powers_of(x, n):
+    total = 0.0
+    for i in range(n):
+        total += x ** 2 + x // 3.0 - x % 7.0 + 0.5 * i
+    if total > 9007199254740993:
+        return "big"
+
 def fmt(d):
     x = 1234.5
     return f"{d['a']!r:>5}|{x:,.2f}|{x!r}|{x}|{{}}|{'q' if d else 'w'}", "%.3f|%s" % (x, x)
@@ -205,6 +230,10 @@ CALLS = [
     ("matcher", {"k": 1, "z": 2}), ("matcher", [1, 2]), ("matcher", -1), ("matcher", 4),
     ("matcher", None), ("groups",), ("fmt", {"a": "x"}), ("physics", 1000), ("physics", 0),
     ("strings", "héllo"),
+    *(("series", x, n) for x in (0.5, -2.0, 3, 2**53, 10**400, True, "s", None, float("nan"), float("inf"))
+      for n in (0, 4, 2.0, 2**70 if x is None else 9)),
+    *(("newton", a) for a in (2.0, 2, 0.0, 0, -1.0, "s")), ("newton", 2.0, 0), ("newton", 3.0, None),
+    *(("powers_of", x, 3) for x in (1.5, 2, 1e200, -0.0, 1e9, 10**200)),
 ]
 
 # Functions whose syntax the running Python does not know yet.
