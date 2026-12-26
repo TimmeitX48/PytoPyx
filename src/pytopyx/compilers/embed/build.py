@@ -336,7 +336,7 @@ def build_embed(
             vpk_level, assets_dll, vpk_dll, strip_assets, vpk_no_hidden, log,
             dump_imports, work, jobs, cache, progress, lib_sources,
             autodownload, project_roots, setup_iss, standalone, full_python,
-            add_libs,
+            add_libs, parallel,
         )
 
 
@@ -392,6 +392,7 @@ def _build_embed(
     standalone: bool = True,
     full_python: bool = False,
     add_libs: "Sequence[str]" = (),
+    parallel: bool = False,
 ) -> Path:
     """Shared implementation of :func:`build_embed` given a prepared *work*
     directory that the caller owns (and cleans up)."""

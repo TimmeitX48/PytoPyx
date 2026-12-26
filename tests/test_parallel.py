@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from pytopyx.compilers.discovery import Compiler, CompilerError
-from pytopyx.compilers.embed import cache, cc
+from pytopyx.compilers.embed import build, cache, cc
 from pytopyx.translator import Translator
 
 
@@ -99,3 +99,26 @@ def test_programs_with_threads_are_not_built_with_msvc(tmp_path):
 
     with pytest.raises(CompilerError, match="MinGW"):
         cc._compile_c_to_obj(Compiler("cl", "MSVC", Path("cl.exe")), c_file, tmp_path / "a.obj", Python)
+
+
+@pytest.mark.parametrize("parallel", [False, True])
+def test_embed_translates_with_the_option(tmp_path, monkeypatch, parallel):
+    """As far as the C code, so no Windows and no compiler is needed."""
+    source = tmp_path / "app.py"
+    source.write_text("import numpy as np\ndef f(p):\n    for i in range(len(p)):\n"
+                      "        p[i, 0] = p[i, 1] * 2.0\n", encoding="utf-8")
+
+    class Stop(Exception):
+        pass
+
+    def stop(src, name, vroot, is_main, result, pxds, option=False):
+        assert option is parallel
+        assert ("_ptp_prange(" in result) is parallel
+        raise Stop
+
+    monkeypatch.setattr(build, "translate_cached", lambda *args: None)
+    monkeypatch.setattr(build, "translate_store", stop)
+    monkeypatch.setattr(build, "_cython_version", lambda: (3, 1, 0))
+    with pytest.raises(Stop):
+        build.build_embed([source], tmp_path / "out", Compiler("gcc", "gcc", Path("gcc")),
+                          auto=False, standalone=False, parallel=parallel)
