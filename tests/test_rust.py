@@ -215,7 +215,7 @@ def test_rust_build_and_import(tmp_path, monkeypatch):
 
     out_dir = tmp_path / "build"
     built = build_rust(src, out_dir)
-    assert built.name == "rustpkg.pyd"
+    assert built.name == ("rustpkg.pyd" if sys.platform == "win32" else "rustpkg.so")
     assert built.is_file()
     assert (out_dir / "_rustpkg_slow.py").is_file()
 
