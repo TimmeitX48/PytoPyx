@@ -24,7 +24,7 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - name: Install package + test extras
-        run: pip install -e ".[test,cov]"
+        run: pip install -e ".[test,cov]" pytest-github-actions-annotate-failures
       - name: Run test suite with coverage
         run: pytest --cov=pytopyx --cov-report=term --cov-report=xml
       - name: Upload coverage report
