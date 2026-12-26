@@ -25,7 +25,10 @@ from .prover import (
     MAX_LEN,
     FunctionFacts,
     ProvenTypes,
+    call_bounds,
+    combine,
     const_int,
+    hull,
 )
 
 #: Marker call, printed as ``<object>(...)`` by the generator.
@@ -171,10 +174,22 @@ class Boxer(ast.NodeTransformer):
         if any(self.ckind(x) == "double" for x in parts):
             # C would round such an int to a double before comparing.
             parts = [
-                boxed(x) if abs(const_int(x) or 0) > MAX_EXACT else x for x in parts
+                boxed(x) if self._inexact(x) else x for x in parts
             ]
             node.left, node.comparators = parts[0], parts[1:]
         return node
+
+    def _inexact(self, node: ast.expr) -> bool:
+        """An int that may be no double (lengths are, for lack of memory)."""
+        if const_int(node) is not None:
+            return abs(const_int(node)) > MAX_EXACT
+        if self.ckind(node) != "int" or not any(
+            isinstance(n, ast.Name) and self.facts.kinds.get(n.id) == "long"
+            for n in ast.walk(node)
+        ):
+            return False
+        r = self._interval(node)
+        return r is None or max(map(abs, r)) > MAX_EXACT
 
     # -- arithmetic --------------------------------------------------------------
     def visit_BinOp(self, node):
@@ -209,7 +224,7 @@ class Boxer(ast.NodeTransformer):
         node = self.generic_visit(node)
         t = node.target
         typed = (
-            isinstance(t, ast.Name) and self.facts.kinds.get(t.id) == "float"
+            isinstance(t, ast.Name) and self.facts.kinds.get(t.id) in ("float", "long")
             or self._is_float_attr(t)
         )
         if typed:
@@ -248,26 +263,7 @@ class Boxer(ast.NodeTransformer):
             return all(
                 max(map(abs, self._interval(x))) < 2**53 for x in (left, right)
             )
-        return self._combine(self._interval(left), op, self._interval(right)) is not None
-
-    @staticmethod
-    def _combine(a, op, b) -> Optional[Tuple[int, int]]:
-        if isinstance(op, ast.Add):
-            out = a[0] + b[0], a[1] + b[1]
-        elif isinstance(op, ast.Sub):
-            out = a[0] - b[1], a[1] - b[0]
-        elif isinstance(op, ast.Mult):
-            p = [x * y for x in a for y in b]
-            out = min(p), max(p)
-        elif isinstance(op, ast.FloorDiv):
-            m = max(map(abs, a)) + 1
-            out = -m, m
-        elif isinstance(op, ast.Mod):
-            m = max(map(abs, b))
-            out = -m, m
-        else:
-            return None
-        return out if -INT64 <= out[0] and out[1] <= INT64 else None
+        return combine(self._interval(left), op, self._interval(right)) is not None
 
     def _interval(self, node: ast.expr) -> Optional[Tuple[int, int]]:
         """Bounds of a C integer expression, None when not provable."""
@@ -279,14 +275,20 @@ class Boxer(ast.NodeTransformer):
         if isinstance(node, ast.Name):
             return self.facts.intervals.get(node.id)
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
-            if self.types.is_builtin(node.func.id) and node.func.id not in self.facts.shadow:
-                return {
-                    "len": (0, MAX_LEN),
-                    "ord": (0, 0x10FFFF),
-                    "isinstance": (0, 1),
-                    "bool": (0, 1),
-                }.get(node.func.id)
+            if (
+                self.types.is_builtin(node.func.id)
+                and node.func.id not in self.facts.shadow
+                and node.args and not node.keywords
+                and not any(isinstance(a, ast.Starred) for a in node.args)
+            ):
+                if node.func.id in ("isinstance", "bool"):
+                    return 0, 1
+                return call_bounds(node, self._interval, self._length)
             return None
+        if self._is_shape(node):
+            return 0, self._length(node.value.value)
+        if isinstance(node, ast.IfExp) and self.ckind(node) == "int":
+            return hull([self._interval(node.body), self._interval(node.orelse)])
         if isinstance(node, ast.UnaryOp):
             if isinstance(node.op, ast.Not):
                 return 0, 1
@@ -296,8 +298,21 @@ class Boxer(ast.NodeTransformer):
             return (-r[1] - 1, -r[0]) if isinstance(node.op, (ast.USub, ast.Invert)) else None
         if isinstance(node, ast.BinOp) and self.ckind(node) == "int":
             a, b = self._interval(node.left), self._interval(node.right)
-            return self._combine(a, node.op, b) if a and b else None
+            return combine(a, node.op, b) if a and b else None
         return None
+
+    def _length(self, node: ast.expr) -> int:
+        name = node.id if isinstance(node, ast.Name) else ""
+        return self.facts.lengths.get(name, MAX_LEN)
+
+    def _is_shape(self, node: ast.expr) -> bool:
+        """``a.shape[0]`` of a typed array."""
+        return (
+            isinstance(node, ast.Subscript) and const_int(node.slice) is not None
+            and isinstance(node.value, ast.Attribute) and node.value.attr == "shape"
+            and isinstance(node.value.value, ast.Name)
+            and "[" in _CTYPE[self.facts.kinds.get(node.value.value.id, "list")]
+        )
 
     # -- what Cython sees -----------------------------------------------------------
     def _is_float_attr(self, node: ast.AST) -> bool:
@@ -318,7 +333,7 @@ class Boxer(ast.NodeTransformer):
         if isinstance(node, ast.Name):
             return {
                 "float": "double", "npf": "double", "real": "double", "num": "double",
-                "index": "int", "npi": "int",
+                "index": "int", "long": "int", "npi": "int",
             }.get(kinds.get(node.id, ""), "obj")
         if isinstance(node, ast.Attribute):
             if self._is_float_attr(node):
@@ -331,6 +346,9 @@ class Boxer(ast.NodeTransformer):
                     return "obj"
                 if f.id in HELPERS:
                     return HELPERS[f.id]
+                if f.id in ("min", "max", "abs") and self._interval(node) is not None:
+                    if all(self.ckind(a) == "int" for a in node.args):
+                        return "int"
                 if f.id in self.types.c_functions or f.id in _C_BUILTINS:
                     return "?"
                 return "obj"
@@ -359,6 +377,8 @@ class Boxer(ast.NodeTransformer):
             return "int" if k == "bint" else k
         if isinstance(node, ast.Subscript):
             v = node.value
+            if self._is_shape(node):
+                return "int"
             if isinstance(v, ast.Name) and v.id in kinds:
                 ctype = _CTYPE[kinds[v.id]]
                 if "[" in ctype:
@@ -367,6 +387,9 @@ class Boxer(ast.NodeTransformer):
             if isinstance(v, (ast.Constant, ast.JoinedStr)):
                 return "?"
             return "?" if self.ckind(v) == "?" else "obj"
+        if isinstance(node, ast.IfExp):
+            if self.ckind(node.body) == self.ckind(node.orelse) == "int":
+                return "int"
         # A tuple of numbers is a C struct to Cython.
         if isinstance(
             node, (ast.Compare, ast.BoolOp, ast.IfExp, ast.NamedExpr, ast.Tuple)

@@ -88,7 +88,8 @@ class TestLoopCounter:
         assert types("for i in range(9):\n    z[i] = 0") == {"i": "Py_ssize_t"}
 
     def test_assigned_to_an_unused_name(self):
-        assert types("for i in range(9):\n    last = i") == {}
+        assert types("for i in range(9):\n    last = i") == {
+            "i": "Py_ssize_t", "last": "Py_ssize_t"}
 
     @pytest.mark.parametrize(
         "body",
@@ -160,3 +161,45 @@ class TestCdefClass:
 
     def test_never_in_exact_mode(self):
         assert not self.check(self.GOOD, trust_annotations=False).eligible
+
+
+class TestInt:
+    """Local ints are typed if they provably fit into 64 bits."""
+
+    @pytest.mark.parametrize("body", [
+        "x = 0\nfor q in y:\n    x += 1\nreturn x",
+        "x = 0\nwhile x < 100:\n    x = 1 + x",
+        "x = 10\nwhile x > 0:\n    x -= 2",
+        "x = len(y)\nreturn y[x - 1]",
+        "x = len(y) - 1\nz = x // 2\nreturn y[z]",
+        "x = 1\nfor q in y:\n    x = (x * 1103515245 + 12345) % 2147483648\nreturn x",
+        "x = 0\nfor q in range(9):\n    x = max(x, len(y) - q)\nreturn x",
+        "x = 0\nfor q in range(9):\n    x = q if q % 2 else -1\nreturn y[x]",
+        "x = 100\nfor q in y:\n    x += -1 if q else 1\nreturn x",
+    ])
+    def test_typed(self, body):
+        assert types(body)["x"] == "Py_ssize_t"
+
+    @pytest.mark.parametrize("body", [
+        "x = 1\nfor q in y:\n    x *= 2",  # grows without a limit
+        "x = 1\nfor q in y:\n    x += x",
+        "x = 0\nz = 1\nfor q in y:\n    x += z\n    z += x",
+        "x = 0\nz = 0\nfor q in y:\n    x = z + 1\n    z = x",
+        "x = 0\nfor i in range(len(y)):\n    x += i * i",
+        "x = 0\nfor q in y:\n    x += q",  # q may be anything
+        "x = int(y)\nwhile x > 1:\n    x -= 1",
+        "x = 0\nfor q in y:\n    x += 2 ** 62",
+        "x = 0\nfor q in y:\n    x = True\nwhile x < 5:\n    pass",
+        "x = 1\nprint(x)",  # needed as an object only
+        "for q in y:\n    x = 1\nwhile x < 5:\n    pass",  # may be unbound
+        "x = 1\nwhile x < 5:\n    x += 1\nreturn x is y",
+        "x = 1\nwhile x < 5:\n    x += 1\nreturn lambda: x",
+    ])
+    def test_stays_an_object(self, body):
+        assert "x" not in types(body)
+
+    def test_range_from_a_local_int(self):
+        assert types(
+            "n = len(y)\nfor i in range(n):\n    k = i + 1\n"
+            "    for j in range(k, n):\n        y[j] = 0"
+        ) == dict.fromkeys(["n", "i", "k", "j"], "Py_ssize_t")

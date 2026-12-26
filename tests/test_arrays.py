@@ -84,3 +84,19 @@ def test_left_alone(tmp_path, body):
 
 def test_modules_without_arrays_get_no_helpers(tmp_path):
     assert "_ptp_" not in translate(tmp_path, "def f(x: float):\n    return x * 2.0\n")
+
+
+def test_flat_index_is_calculated_in_c(tmp_path):
+    src = translate(tmp_path, (
+        "def f(a, w, h):\n"
+        "    s = 0.0\n"
+        "    for y in range(h):\n"
+        "        for x in range(w):\n"
+        "            k = y * w + x\n"
+        "            s += a[k] * a[y * w + x]\n"
+        "    return s\n"
+    ))
+    assert "cdef Py_ssize_t k" in src
+    assert "_ptp_is_small(a)" in src
+    assert "(type(w) is int) and (-2147483647 <= w <= 2147483647)" in src
+    assert "<object>" not in src[src.index("def f("):src.index("    s = 0.0\n    for")]

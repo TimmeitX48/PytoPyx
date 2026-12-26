@@ -35,6 +35,7 @@ from .prover import (
     _MATH_FLOAT,
     _REASON,
     MAX_EXACT,
+    SMALL,
     UNKNOWN,
     FastBody,
     FunctionFacts,
@@ -110,6 +111,13 @@ cdef bint _ptp_is_array(object a, str kind, int ndim, Py_ssize_t cols, bint writ
     if not flags.aligned or (write and not flags.writeable):
         return False
     return cols < 0 or a.shape[1] == cols
+
+cdef bint _ptp_is_small(object a) except -1:
+    """Can products of the dimensions of *a* be calculated in 64 bits?"""
+    for n in a.shape:
+        if n > 2147483647:
+            return False
+    return True
 
 cdef double _ptp_fdiv(double a, double b, int tag) except? -1:
     """Division of numbers that are numpy's only if *tag* is 1."""
@@ -398,7 +406,7 @@ class _ArrayProver(_FunctionProver):
         if k in _NP:
             return not isinstance(node, ast.Subscript) or self.is_view(node.value)
         if isinstance(node, ast.Subscript):
-            return False
+            return self._shape_of_buffer(node) and self.is_view(node.value.value)
         return super()._is_c(node)
 
     def in_c(self, use: ast.AST) -> bool:
@@ -407,6 +415,7 @@ class _ArrayProver(_FunctionProver):
             isinstance(parent, ast.UnaryOp) and isinstance(parent.op, (ast.USub, ast.UAdd))
             or isinstance(parent, ast.BinOp) and isinstance(parent.op, (ast.Add, ast.Sub))
             and self._is_c(parent.left) and self._is_c(parent.right)
+            or isinstance(parent, (ast.BinOp, ast.Call)) and self._int_in_c(parent)
         ) and self.kind(parent) not in _NP:
             child, parent = parent, self.parent.get(id(parent))
         if isinstance(parent, ast.expr) and self.kind(parent) in _NP:
@@ -431,15 +440,19 @@ class _ArrayProver(_FunctionProver):
     def _c_target(self, t: ast.expr) -> bool:
         if isinstance(t, ast.Subscript):
             return self.is_view(t.value)
-        return isinstance(t, ast.Name) and self.env.get(t.id) in _NP | {"float"}
+        return isinstance(t, ast.Name) and self.env.get(t.id) in _NP | {"float", "long"}
 
     def compares_in_c(self, node: ast.Compare) -> bool:
         """Only the truth of such a comparison may be used."""
         parts = [node.left, *node.comparators]
         kinds = {self.kind(p) for p in parts}
-        return bool(kinds & _NP) and kinds <= _NUMBERS and all(
-            isinstance(op, _ORDER) for op in node.ops
-        )
+        if not kinds & _NP or not kinds <= _NUMBERS:
+            return False
+        if kinds & {"real", "num", "float"} and not all(
+            self._exact(p) for p in parts if self.kind(p) == "int"
+        ):
+            return False  # a float is not rounded for a comparison
+        return all(isinstance(op, _ORDER) for op in node.ops)
 
     def array_use_ok(self, use: ast.Name) -> bool:
         """Can the view of the array serve this use?"""
@@ -499,6 +512,7 @@ class ArraySpecializer(_Specializer):
             if scalar is not None:
                 wanted[p.arg] = scalar
         opaque: Set[str] = set()
+        self.small = False
         while arrays:
             done = self._attempt(arrays, wanted, opaque)
             if isinstance(done, FastBody):
@@ -672,6 +686,9 @@ class ArraySpecializer(_Specializer):
         checked.update({cname[n]: f"w{e}{d}" for n, (e, d) in arrays.items()})
         exact = {n: f"w{e}{d}" for n, (e, d) in arrays.items()}
         prover = self._prove_with(trial, checked, exact, opaque)
+        if not self.small and self._may_overflow(prover):
+            self.small = True
+            return self._attempt(arrays, wanted, opaque)
         useless = {n for n in cname if cname[n] not in prover.facts.kinds}
         if useless:
             return useless
@@ -742,10 +759,13 @@ class ArraySpecializer(_Specializer):
         fast.checks = {n: (cname[n], "") for n in cname}
         for n, k in wanted.items():
             fast.checks[n] = cname[n], (
+                f"type({{0}}) is int and {-SMALL} <= {{0}} <= {SMALL}"
+                if k == "index" and self.small else
                 "int" if k == "index" else "number" if n in number else "float")
         for n, (e, d) in arrays.items():
             fast.checks[n] = cname[n], (
-                f"_ptp_is_array({{0}}, {e!r}, {d}, {cols.get(n, -1)}, {n in written})")
+                f"_ptp_is_array({{0}}, {e!r}, {d}, {cols.get(n, -1)}, {n in written})"
+                + (" and _ptp_is_small({0})" if self.small else ""))
         fast.renamed = {c: n for n, c in rename.items()}
 
         # Both bodies share one set of variables, so a name with another type
@@ -766,7 +786,7 @@ class ArraySpecializer(_Specializer):
         facts.intervals = {own.get(n, n): v for n, v in facts.intervals.items()}
         facts.shadow |= set(own.values())
         fast.renamed.update({c: n for n, c in own.items() if c in facts.kinds})
-        for table in ("env", "exact", "bindings"):
+        for table in ("env", "exact", "bindings", "bounds"):
             setattr(prover, table, {
                 own.get(n, n): v for n, v in getattr(prover, table).items()})
 
@@ -779,6 +799,17 @@ class ArraySpecializer(_Specializer):
             return None
         fast.tags = sorted(lower.live)
         return fast
+
+    @staticmethod
+    def _may_overflow(prover: _ArrayProver) -> bool:
+        """Is there a product like ``i * width`` that needs small factors?"""
+        return any(
+            isinstance(n, ast.BinOp) and isinstance(n.op, ast.Mult)
+            and prover.kind(n.left) == prover.kind(n.right) == "int"
+            and prover.bounds_of(n) is None
+            and prover.bounds_of(n.left) and prover.bounds_of(n.right)
+            for n, _ in prover.nodes
+        )
 
     @staticmethod
     def _rename_where(prover, names: Dict[str, str], where) -> None:
@@ -795,6 +826,9 @@ class ArraySpecializer(_Specializer):
         node.args.kw_defaults = [*node.args.kw_defaults, *(None for _ in checked)]
         node._ptp_facts = facts
         prover = _ArrayProver(self.owner, facts, checked, exact, opaque)
+        if self.small:
+            prover.limit = SMALL
+            facts.lengths = {c: SMALL for c, k in checked.items() if k in _VIEWS}
         prover.prove()
         facts.typed_args = {}
         return prover

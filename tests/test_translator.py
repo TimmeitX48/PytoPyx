@@ -41,10 +41,9 @@ def test_numeric_arg_function(samples_dir):
 
 def test_range_loop(samples_dir):
     src, ann = run_sample(samples_dir / "range_loop.py")
-    # Added to an object every time: typing the counter would slow this down.
-    assert "cdef" not in src
-    # A Python int never overflows, a C int does.
-    assert "total" not in {a.name for a in ann}
+    # At most 99 is added every time, so the sum stays far below 64 bits.
+    assert "cdef Py_ssize_t total" in src
+    assert {a.name for a in ann} >= {"total", "i"}
 
 
 def test_numpy_memoryview(samples_dir):

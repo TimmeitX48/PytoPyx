@@ -725,6 +725,7 @@ could observe the difference.
 |-----------|---------|
 | local variable whose every value is a `float` (literals, `/`, `math.*`, `float()`, arithmetic with floats) | `cdef double x` |
 | `for i in range(...)` counter not used after the loop, unless converting it to objects would cost more than it saves | `cdef Py_ssize_t i` |
+| local int whose bounds are known (constants, `len()`, counters, `% n`, `n += 1`), unless it is mostly needed as an object | `cdef Py_ssize_t n` |
 | local that is always a new `list` / `dict` / `set` / `str` display | `cdef list xs`, ... |
 | `def f(a: float)` | `double a` (default mode only) |
 | module-level function with annotated `float` arguments | `cpdef` (default mode only) |
@@ -733,8 +734,10 @@ could observe the difference.
 
 What is deliberately **not** typed:
 
-* **Python ints.** They never overflow, C ints do. Only loop counters are typed,
-  and arithmetic on them goes back to Python where it could overflow.
+* **Ints without known bounds.** Python ints never overflow, C ints do. `n *= 2`,
+  `total += x` and `int(x)` stay Python ints, and arithmetic on typed ones goes
+  back to Python where it could overflow. A loop is taken to run at most 2^48
+  times.
 * **Module variables**, because other modules read and write them.
 * **Arguments without annotations.** `add(a, b)` may be called with strings.
 
@@ -772,6 +775,8 @@ if _ptp_is_array(a, 'f', 2, -1, False) and _ptp_is_array(b, 'f', 2, -1, False):
 * Values, their types (`numpy.float64`) and exceptions are the same as in Python.
   Division by zero gives `inf`, as in numpy. Only numpy's `RuntimeWarning`s are
   not issued.
+* `a[y * w + x]` is calculated in C. The body then also requires dimensions and
+  int arguments below 2^31.
 * Slices, method calls and `return a` use the array object itself.
 
 `python tooling/bench.py` compares the speed with CPython and with code typed by

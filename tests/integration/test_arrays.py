@@ -25,6 +25,7 @@ from pytopyx.translator import Translator  # noqa: E402
 if (find_compiler() if sys.platform == "win32" else shutil.which("cc")) is None:
     pytest.skip("no C compiler", allow_module_level=True)
 
+BENCH = Path(__file__).resolve().parents[2] / "tooling" / "bench.py"
 SOURCE = '''
 import math
 import numpy as np
@@ -230,6 +231,39 @@ def shared(a):
     for i in range(len(a)):
         a[i] = b[i] * 2.0 + view[0]
     return b, view
+
+def flat(a, w, h):
+    s = 0.0
+    for y in range(h):
+        for x in range(w):
+            k = y * w + x
+            s += a[k] - a[(y * w + x + 1) % len(a)]
+    return s, k
+
+def clamped(u, r):
+    n = u.shape[0]
+    m = u.shape[1]
+    worst = 0
+    for i in range(n):
+        up = max(0, i - r)
+        for j in range(m):
+            left = max(j - 1, 0)
+            if u[up, j] < u[i, left]:
+                worst = max(worst, abs(i - j) - 3)
+            u[i, j] = u[up, left] * 0.5 + min(i, j)
+    return worst, n, m, u
+
+def peak(a):
+    best = -1e300
+    where = -1
+    count = 0
+    for i in range(len(a)):
+        if a[i] > best:
+            best = a[i]
+            where = i
+            count += 1
+    return where, count, count / 3, where // 2, a[where], [where] * 2
+
 '''
 
 
@@ -308,13 +342,13 @@ def modules(request, tmp_path_factory):
     source.write_text(SOURCE, encoding="utf-8")
     translator = Translator(cross_module=False, trust_annotations=request.param)
     translator.translate(source, out / "pyx" / "arrays_source.pyx")
-    bench = load("bench", Path(__file__).resolve().parents[2] / "tooling" / "bench.py")
+    bench = load("bench", BENCH)
     return load("arrays_source", source), bench.build(
         out / "pyx" / "arrays_source.pyx", out / "bin"), translator
 
 
 ONE = ["total", "total_int", "mean", "swap", "reversed_index", "too_far", "int_values",
-       "objects", "newton", "is_none", "shared"]
+       "objects", "newton", "is_none", "shared", "peak"]
 TWO = ["divide", "maybe_zero", "modulo", "modulo_in_place", "histogram", "errors"]
 
 
@@ -327,6 +361,8 @@ def calls():
     yield "choose", list(itertools.product(a1, [True, False]))
     for name in ("rows", "stencil", "move"):
         yield name, list(itertools.product(a2, [0.5, 2, np.float64(0.25), None, True, 2**70]))
+    yield "flat", list(itertools.product(a1, [0, 2, 3, -1, 2**31, 2**70, 1.0], [0, 2, True]))
+    yield "clamped", list(itertools.product(a2, [1, 0, -1, 2, 2**70, 0.5]))
     yield "matmul", list(itertools.product(a2, a2, [0, 1, 3, 4, 2.0, np.int64(2)]))
     yield "int_math", list(itertools.product(a2, a2))
     yield "three", [(np.arange(24.0).reshape(2, 3, 4),), (np.arange(24).reshape(2, 3, 4),),

@@ -74,10 +74,14 @@ MAX_LEN = 2**62
 #: ints below this limit convert to double exactly.
 MAX_EXACT = 2**53 - 1
 
+#: with factors below this limit ``i * width + j`` fits into 64 bits.
+SMALL = 2**31 - 1
+
 UNKNOWN = "?"
 _CTYPE = {
     "float": "double",
     "index": "Py_ssize_t",
+    "long": "Py_ssize_t",
     "str": "str",
     "list": "list",
     "dict": "dict",
@@ -88,6 +92,7 @@ _CTYPE = {
 _REASON = {
     "float": "every assigned value is a float",
     "index": "counter of a range() loop",
+    "long": "every assigned value is an int that fits into 64 bits",
     "str": "every assigned value is a str",
     "list": "every assigned value is a list",
     "dict": "every assigned value is a dict",
@@ -148,6 +153,53 @@ def const_int(node: Optional[ast.AST]) -> Optional[int]:
     if isinstance(node, ast.Constant) and type(node.value) is int:
         return node.value
     return None
+
+
+def combine(a, op: ast.operator, b) -> Optional[Tuple[int, int]]:
+    """Bounds of ``a op b`` for ints within the bounds *a* and *b*, None if
+    the result may leave 64 bits."""
+    if isinstance(op, ast.Add):
+        out = a[0] + b[0], a[1] + b[1]
+    elif isinstance(op, ast.Sub):
+        out = a[0] - b[1], a[1] - b[0]
+    elif isinstance(op, ast.Mult):
+        p = [x * y for x in a for y in b]
+        out = min(p), max(p)
+    elif isinstance(op, ast.FloorDiv):
+        m = max(map(abs, a))
+        out = 0 if a[0] >= 0 and b[0] >= 0 else -m, m
+    elif isinstance(op, ast.Mod):
+        # The sign is that of the divisor.
+        out = min(b[0] + 1, 0), max(b[1] - 1, 0)
+    else:
+        return None
+    return out if -INT64 <= out[0] and out[1] <= INT64 else None
+
+
+def hull(parts) -> Optional[Tuple[int, int]]:
+    """Bounds of an int that is one of several."""
+    if not all(parts):
+        return None
+    return min(p[0] for p in parts), max(p[1] for p in parts)
+
+
+def call_bounds(node: ast.Call, bounds_of, length) -> Optional[Tuple[int, int]]:
+    """Bounds of what a builtin returns if that is an int."""
+    name, args = node.func.id, node.args
+    if name == "len" and len(args) == 1:
+        return 0, length(args[0])
+    if name == "ord":
+        return 0, 0x10FFFF
+    if name not in ("min", "max", "abs") or (name == "abs") != (len(args) == 1):
+        return None
+    parts = [bounds_of(a) for a in args]
+    out = hull(parts)
+    if out is None:
+        return None
+    if name == "abs":
+        return 0 if out[0] <= 0 <= out[1] else min(map(abs, out)), max(map(abs, out))
+    pick = min if name == "min" else max
+    return pick(p[0] for p in parts), pick(p[1] for p in parts)
 
 
 def _args_of(func: ast.AST) -> List[ast.arg]:
@@ -364,6 +416,8 @@ class FunctionFacts:
         #: what is reported about each name of ``kinds``.
         self.infos: Dict[str, TypeInfo] = {}
         self.intervals: Dict[str, Tuple[int, int]] = {}
+        #: upper bound of the dimensions of an array, if known.
+        self.lengths: Dict[str, int] = {}
         #: names that do not mean the module-level/builtin one here.
         self.shadow: Set[str] = set()
         self.as_cpdef = False
@@ -768,6 +822,14 @@ class _FunctionProver:
         self.exact = exact or {}
         #: range() counters that are better left as Python objects.
         self.object_counters: Set[str] = set()
+        #: other ints that are better left as Python objects.
+        self.object_ints: Set[str] = set()
+        #: local name -> bounds of the ints it can hold.
+        self.bounds: Dict[str, Tuple[int, int]] = {}
+        #: range() loops whose first value has known bounds.
+        self.startable: Set[int] = set()
+        #: checked int arguments are not further from zero than this.
+        self.limit = MAX_EXACT
         self.node = facts.node
         self.captured: Set[str] = set()
         self.nodes = list(own_nodes(self.node.body, self.captured))
@@ -868,26 +930,43 @@ class _FunctionProver:
                     x.id for x in (n.left, *n.comparators) if isinstance(x, ast.Name)
                 )
 
+            elif isinstance(n, _Match):
+                self.object_ints.update(
+                    x.id for x in ast.walk(n.subject) if isinstance(x, ast.Name)
+                )
+
         # ``cdef list x`` means something else where ``list`` is a variable.
         ctypes = {
             k for k in _CTYPE
             if k not in ("str", "list", "dict", "set") or self._builtin(k)
         }
         while True:
-            self._solve(banned, typed_params)
+            self._infer(banned, typed_params)
             typed = {n for n, k in self.env.items() if k in ctypes}
             flow = _Flow(typed)
             end = flow.run(self.node.body, typed & params)
             bad = flow.bad | {n for n in typed if not self._uses_ok(n)}
+            ints = {n for n in bad if self.env[n] == "long"}
+            if ints:  # still ints, but objects
+                self.object_ints |= ints
+                bad -= ints
+                if not bad:
+                    continue
             if not bad:
                 slow = {
                     n for n in typed
                     if self.env[n] == "index" and n not in self.checked
                     and self._object_cost(n) > 0
                 }
-                if not slow:
+                ints = {
+                    n for n in typed
+                    if self.env[n] == "long"
+                    and self._object_cost(n) + self._store_cost(n) >= 0
+                }
+                if not slow and not ints:
                     break
                 self.object_counters |= slow
+                self.object_ints |= ints
                 continue
             banned |= bad
             typed_params -= bad
@@ -900,11 +979,9 @@ class _FunctionProver:
         self.falls_through = end is not None
         facts.object_counters = bool(self.object_counters)
         for name in typed:
-            if name in self.checked:
-                if self.env[name] == "index":
-                    facts.intervals[name] = -MAX_EXACT, MAX_EXACT
-            elif self.env[name] == "index":
-                facts.intervals[name] = self._index_interval(name)
+            if self.env[name] in ("index", "long"):
+                # A counter in C stays within 64 bits in any case.
+                facts.intervals[name] = self.bounds.get(name, (-INT64, INT64))
         returns = [n for n, _ in self.nodes if isinstance(n, ast.Return)]
         facts.returns_float = bool(
             returns
@@ -934,6 +1011,28 @@ class _FunctionProver:
             if d is None or const_int(d) is not None or self.kind(d) == "float":
                 out.add(p.arg)
         return out
+
+    def _infer(self, banned: Set[str], typed_params: Set[str]) -> None:
+        """Kinds of all names, then the ints among them that fit into C."""
+        self.startable = set()
+        while True:
+            self._solve(banned, typed_params)
+            self.bounds = self._find_bounds()
+            known = {
+                id(v) for values in self.bindings.values() for v in values
+                if isinstance(v, ast.For) and len(v.iter.args) >= 2
+                and self.bounds_of(v.iter.args[0]) is not None
+            }
+            if known <= self.startable:
+                break
+            self.startable |= known
+        for name, values in self.bindings.items():
+            if (
+                self.env[name] == "int" and name in self.bounds
+                and name not in self.object_ints
+                and not any(isinstance(v, ast.For) for v in values)
+            ):
+                self.env[name] = "long"
 
     def _solve(self, banned: Set[str], typed_params: Set[str]) -> None:
         """Least fixpoint of the kinds of all local names."""
@@ -985,20 +1084,40 @@ class _FunctionProver:
         """Above zero if most uses of a counter need it as a Python object.
         A use inside an inner loop counts ten times as much, one that depends
         on a condition half as much."""
+        return sum(
+            -self._weight(use) if self.in_c(use) else self._weight(use)
+            for use in self._loads(name)
+        )
+
+    def _store_cost(self, name: str) -> float:
+        """The same for the assignments: an int calculated in C needs no
+        object, one that is an object has to be converted."""
         cost = 0.0
-        for use in self._loads(name):
-            weight = 1.0
-            child, node = use, self.parent.get(id(use))
-            while node is not None:
-                if isinstance(node, ast.While) or (
-                    isinstance(node, ast.For) and child is not node.iter
-                ):
-                    weight *= 10
-                elif isinstance(node, ast.If) and child is not node.test:
-                    weight /= 2
-                child, node = node, self.parent.get(id(node))
-            cost += -weight if self.in_c(use) else weight
+        for n, _ in self.nodes:
+            if isinstance(n, ast.AugAssign):
+                stores = [(n.target, n.value)]
+            elif isinstance(n, ast.Assign):
+                stores = [(t, n.value) for t in n.targets]
+            else:
+                continue
+            for t, v in stores:
+                if isinstance(t, ast.Name) and t.id == name:
+                    if isinstance(n, ast.Assign) and const_int(v) is not None:
+                        continue
+                    cost += self._weight(n) * (-1 if self._is_c(v) else 0.5)
         return cost
+
+    def _weight(self, child: ast.AST) -> float:
+        weight, node = 1.0, self.parent.get(id(child))
+        while node is not None:
+            if isinstance(node, ast.While) or (
+                isinstance(node, ast.For) and child is not node.iter
+            ):
+                weight *= 10
+            elif isinstance(node, ast.If) and child is not node.test:
+                weight /= 2
+            child, node = node, self.parent.get(id(node))
+        return weight
 
     def _is_c(self, node: ast.AST) -> bool:
         """Is the value of *node* a C number in the generated code?"""
@@ -1006,19 +1125,35 @@ class _FunctionProver:
             return type(node.value) is float or const_int(node) is not None
         if isinstance(node, ast.Name):
             return node.id not in self.exact and self.env.get(node.id) in (
-                "float", "index")
+                "float", "index", "long")
         if isinstance(node, ast.UnaryOp):
             return isinstance(node.op, (ast.USub, ast.UAdd)) and self._is_c(node.operand)
         if isinstance(node, ast.BinOp):
-            return (
+            return self._int_in_c(node) or (
                 isinstance(node.op, (ast.Add, ast.Sub, ast.Mult, ast.Div))
                 and self._is_c(node.left) and self._is_c(node.right)
             )
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            if node.func.id in ("min", "max", "abs"):
+                return self._int_in_c(node)
             return node.func.id in ("len", "ord", "float") and self._builtin(node.func.id)
         if isinstance(node, ast.Subscript):
             return self.kind(node.value) in ("mv1", "mv2")
-        return False
+        return isinstance(node, ast.IfExp) and self._int_in_c(node)
+
+    def _int_in_c(self, node: ast.AST) -> bool:
+        """Is *node* an int that is calculated in C, being small enough?"""
+        if self.bounds_of(node) is None:
+            return False
+        if isinstance(node, ast.BinOp):
+            parts = [node.left, node.right]
+        elif isinstance(node, ast.Call) and node.func.id != "len":
+            parts = node.args
+        elif isinstance(node, ast.IfExp):
+            parts = [node.body, node.orelse]
+        else:
+            return False
+        return all(self._is_c(p) and self.bounds_of(p) is not None for p in parts)
 
     def in_c(self, use: ast.AST) -> bool:
         """Can the C value of *use* be used without making it an object?"""
@@ -1029,6 +1164,10 @@ class _FunctionProver:
                     return True
                 if isinstance(parent.op, ast.Invert):
                     return False
+            elif isinstance(parent, ast.IfExp) and parent.test is child:
+                return True
+            elif self._int_in_c(parent):
+                pass
             elif isinstance(parent, ast.BinOp):
                 other = parent.right if parent.left is child else parent.left
                 if not self._is_c(other):
@@ -1042,6 +1181,10 @@ class _FunctionProver:
                 if isinstance(parent.op, ast.Mult) and const_int(other) is None:
                     return False  # may leave 64 bits, so Python multiplies
             elif isinstance(parent, ast.Compare):
+                if self.kind(child) == "int" and not self._exact(child) and any(
+                    self.kind(x) == "float" for x in (parent.left, *parent.comparators)
+                ):
+                    return False
                 return all(
                     self._is_c(x) for x in (parent.left, *parent.comparators)
                     if x is not child
@@ -1057,7 +1200,7 @@ class _FunctionProver:
                 g = self.parent.get(id(parent))
                 return (
                     isinstance(g, ast.Subscript) and g.slice is parent
-                    and self.kind(g.value) == "mv2"
+                    and self._is_c(g)
                 )
             elif isinstance(parent, ast.Call):
                 f = parent.func
@@ -1065,17 +1208,20 @@ class _FunctionProver:
                     isinstance(f, ast.Name) and f.id in ("float", "range")
                     and self._builtin(f.id)
                 )
-            elif isinstance(parent, (ast.If, ast.While, ast.IfExp)):
+            elif isinstance(parent, (ast.If, ast.While)):
                 return parent.test is child
             elif isinstance(parent, ast.Assign):
-                return self.kind(child) == "float" and all(
-                    isinstance(t, ast.Name) and self.env.get(t.id) == "float"
+                want = {"float": "float", "int": "long"}.get(self.kind(child), "")
+                return all(
+                    isinstance(t, ast.Name) and self.env.get(t.id) == want
                     for t in parent.targets
                 )
             elif isinstance(parent, ast.AugAssign):
-                return (
-                    isinstance(parent.target, ast.Name)
-                    and self.env.get(parent.target.id) == "float"
+                if not isinstance(parent.target, ast.Name):
+                    return False
+                target = self.env.get(parent.target.id)
+                return target == "long" or (
+                    target == "float"
                     and isinstance(parent.op, (ast.Add, ast.Sub, ast.Mult, ast.Div))
                 )
             else:
@@ -1141,52 +1287,158 @@ class _FunctionProver:
                 return "int"
         if len(args) == 3 and not const_int(args[2]):
             return "int"
-        if len(args) >= 2 and self._interval(args[0]) is None:
+        if len(args) >= 2 and id(loop) not in self.startable:
             return "int"
         return "index"
 
-    def _index_interval(self, name: str) -> Tuple[int, int]:
-        los, his = [], []
-        for loop in self.bindings[name]:
-            args = loop.iter.args
-            start = (0, 0) if len(args) == 1 else self._interval(args[0])
-            stop = self._interval(args[0] if len(args) == 1 else args[1])
-            step = const_int(args[2]) if len(args) == 3 else 1
-            if start is None:
-                return -INT64, INT64
-            lo, hi = start
-            if step > 0:
-                hi = hi + step * MAX_ITERATIONS
-                if stop is not None:
-                    hi = max(start[0], min(hi, stop[1] - 1))
-            else:
-                lo = lo + step * MAX_ITERATIONS
-                if stop is not None:
-                    lo = min(start[1], max(lo, stop[0] + 1))
-            los.append(lo)
-            his.append(hi)
-        return max(min(los), -INT64), min(max(his), INT64)
+    # -- bounds of ints ----------------------------------------------------------
+    def _find_bounds(self) -> Dict[str, Tuple[int, int]]:
+        """Bounds of every local int that has some.
 
-    def _interval(self, node: ast.AST) -> Optional[Tuple[int, int]]:
-        """Bounds of a range() argument: constants, len() and sums of those."""
+        They follow from the values assigned.  A name may also be changed by
+        bounded steps (``n += 1``): no loop runs more than MAX_ITERATIONS
+        times.  Ints that depend on each other any other way have none.
+        """
+        known = self.bounds = {
+            n: (-self.limit, self.limit) for n, k in self.checked.items() if k == "index"
+        }
+        todo = [
+            n for n in self.bindings
+            if self.env[n] in ("int", "index") and n not in known
+        ]
+        found = True
+        while found:
+            found = False
+            for name in list(todo):
+                bounds = self._name_bounds(name)
+                if bounds is not None:
+                    known[name] = bounds
+                    todo.remove(name)
+                    found = True
+        return known
+
+    def _name_bounds(self, name: str) -> Optional[Tuple[int, int]]:
+        lo: List[int] = []
+        hi: List[int] = []
+        down = up = 0
+        for v in self.bindings[name]:
+            if isinstance(v, ast.For):
+                values = [self._loop_bounds(v)]
+            else:
+                step = self._step(name, v)
+                if step is not None:
+                    down += min(step[0], 0) * MAX_ITERATIONS
+                    up += max(step[1], 0) * MAX_ITERATIONS
+                    continue
+                values = [self.bounds_of(x) for x in self._new_values(name, v)]
+            for b in values:
+                if b is None:
+                    return None
+                lo.append(b[0])
+                hi.append(b[1])
+        if not lo or min(lo) + down < -INT64 or max(hi) + up > INT64:
+            return None
+        return min(lo) + down, max(hi) + up
+
+    def _is_name(self, node: ast.AST, name: str) -> bool:
+        return isinstance(node, ast.Name) and node.id == name and name not in self.exact
+
+    def _step(self, name: str, node: ast.AST) -> Optional[Tuple[int, int]]:
+        """Bounds of what ``name + a - b`` adds to the variable *name*."""
+        if self._is_name(node, name):
+            return 0, 0
+        if not isinstance(node, ast.BinOp) or not isinstance(node.op, (ast.Add, ast.Sub)):
+            return None
+        a, b = self._step(name, node.left), self.bounds_of(node.right)
+        if a is None and isinstance(node.op, ast.Add):
+            a, b = self._step(name, node.right), self.bounds_of(node.left)
+        return combine(a, node.op, b) if a and b else None
+
+    def _new_values(self, name: str, node: ast.AST) -> List[ast.AST]:
+        """The part of ``max(name, x)`` that is not the old value."""
+        if (
+            isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+            and node.func.id in ("min", "max") and self.kind(node) == "int"
+        ):
+            rest = [a for a in node.args if not self._is_name(a, name)]
+            if rest and len(rest) < len(node.args):
+                return rest
+        return [node]
+
+    def _loop_bounds(self, loop: ast.For) -> Optional[Tuple[int, int]]:
+        args = loop.iter.args
+        start = (0, 0) if len(args) == 1 else self.bounds_of(args[0])
+        stop = self.bounds_of(args[0] if len(args) == 1 else args[1])
+        step = const_int(args[2]) if len(args) == 3 else 1
+        if start is None or not step:
+            return None
+        lo, hi = start
+        if step > 0:
+            hi = hi + step * MAX_ITERATIONS
+            if stop is not None:
+                hi = max(start[0], min(hi, stop[1] - 1))
+        else:
+            lo = lo + step * MAX_ITERATIONS
+            if stop is not None:
+                lo = min(start[1], max(lo, stop[0] + 1))
+        return (lo, hi) if -INT64 <= lo and hi <= INT64 else None
+
+    def bounds_of(self, node: ast.AST) -> Optional[Tuple[int, int]]:
+        """Bounds of an expression that certainly is an int (or a bool)."""
         v = const_int(node)
         if v is not None:
-            return v, v
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
-            if node.func.id == "len" and self._builtin("len"):
-                return 0, MAX_LEN
-        if isinstance(node, ast.Name) and self.env.get(node.id) == "index":
-            return -INT64 // 4, INT64 // 4
-        if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Sub)):
-            a, b = self._interval(node.left), self._interval(node.right)
-            if a is None or b is None:
+            return (v, v) if abs(v) <= INT64 // 2 else None
+        if isinstance(node, ast.Constant):
+            return (0, 1) if isinstance(node.value, bool) else None
+        if isinstance(node, ast.Name):
+            if node.id in self.exact:
+                return (-self.limit, self.limit) if self.exact[node.id] == "int" else None
+            return self.bounds.get(node.id)
+        if isinstance(node, ast.Compare):
+            return (0, 1) if self.kind(node) == "bool" else None
+        if isinstance(node, ast.UnaryOp):
+            if isinstance(node.op, ast.Not):
+                return 0, 1
+            r = self.bounds_of(node.operand)
+            if r is None or isinstance(node.op, ast.UAdd):
+                return r
+            return (-r[1], -r[0]) if isinstance(node.op, ast.USub) else None
+        if isinstance(node, ast.BinOp):
+            b = self.bounds_of(node.right)
+            if b is None:
                 return None
-            if isinstance(node.op, ast.Add):
-                out = a[0] + b[0], a[1] + b[1]
-            else:
-                out = a[0] - b[1], a[1] - b[0]
-            return out if -INT64 <= out[0] and out[1] <= INT64 else None
+            if isinstance(node.op, ast.Mod):
+                return combine(b, node.op, b) if self.kind(node.left) == "int" else None
+            a = self.bounds_of(node.left)
+            return combine(a, node.op, b) if a else None
+        if isinstance(node, ast.IfExp):
+            return hull([self.bounds_of(node.body), self.bounds_of(node.orelse)])
+        if isinstance(node, ast.Subscript):
+            if self._shape_of_buffer(node):
+                return 0, self._length(node.value.value)
+            return None
+        if (
+            isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+            and self._builtin(node.func.id) and node.args and not node.keywords
+            and not any(isinstance(a, ast.Starred) for a in node.args)
+        ):
+            return call_bounds(node, self.bounds_of, self._length)
         return None
+
+    def _length(self, node: ast.AST) -> int:
+        name = node.id if isinstance(node, ast.Name) else ""
+        return self.facts.lengths.get(name, MAX_LEN)
+
+    def _exact(self, node: ast.AST) -> bool:
+        """Is the int *node* the same number as a C double?"""
+        b = self.bounds_of(node)
+        if b is not None and max(map(abs, b)) <= MAX_EXACT:
+            return True
+        # Lengths are, there is not that much memory.
+        return not any(
+            isinstance(n, ast.Name) and self.env.get(n.id) == "long"
+            for n in ast.walk(node)
+        )
 
     def kind(self, node: ast.AST) -> Optional[str]:
         """Exact Python type of an expression; None while still unknown."""
@@ -1200,7 +1452,7 @@ class _FunctionProver:
                 return self.exact[node.id]
             if node.id in self.env:
                 k = self.env[node.id]
-                return "int" if k == "index" else k
+                return "int" if k in ("index", "long") else k
             if node.id not in self.facts.shadow:
                 if self.owner.math_direct.get(node.id) in _MATH_CONST:
                     return "float"
@@ -1497,16 +1749,12 @@ class _Specializer:
     def _guess(self, param: ast.arg) -> Optional[str]:
         """What an argument is, judging by how it is used."""
         base = self.base
-        calculated = index = False
+        calculated = False
         for n in base._loads(param.arg):
             p = base.parent.get(id(n))
-            while isinstance(p, (ast.BinOp, ast.UnaryOp)):
-                calculated = True
-                n, p = p, base.parent.get(id(p))
-            calculated |= isinstance(p, (ast.Compare, ast.AugAssign))
-            index |= is_range_call(p) or (
-                isinstance(p, ast.Subscript) and p.slice is n
-            ) or isinstance(p, ast.Slice)
+            calculated |= isinstance(
+                p, (ast.BinOp, ast.UnaryOp, ast.Compare, ast.AugAssign))
+        index = self._is_index(param.arg, set())
         rebound = param.arg in base.bindings
         if index or isinstance(param.annotation, ast.Name) and param.annotation.id == "int":
             return None if rebound else "index"
@@ -1515,6 +1763,32 @@ class _Specializer:
         if rebound and any(v is None for v in base.bindings[param.arg]):
             return None
         return "float"
+
+    def _is_index(self, name: str, seen: Set[str]) -> bool:
+        """Is *name*, or something calculated from it, used as an index?"""
+        base = self.base
+        seen.add(name)
+        for n in base._loads(name):
+            p = base.parent.get(id(n))
+            while isinstance(p, (ast.BinOp, ast.UnaryOp)) or (
+                isinstance(p, ast.Call) and isinstance(p.func, ast.Name)
+                and p.func.id in ("min", "max", "abs") and n is not p.func
+            ):
+                if isinstance(p, ast.BinOp) and isinstance(p.op, (ast.Div, ast.Pow)):
+                    break
+                n, p = p, base.parent.get(id(p))
+            if is_range_call(p) or isinstance(p, ast.Slice):
+                return True
+            if isinstance(p, ast.Tuple):
+                n, p = p, base.parent.get(id(p))
+            if isinstance(p, ast.Subscript) and p.slice is n:
+                return True
+            if isinstance(p, ast.Assign) and any(
+                isinstance(t, ast.Name) and t.id not in seen
+                and self._is_index(t.id, seen) for t in p.targets
+            ):
+                return True
+        return False
 
     def _try(self, wanted: Dict[str, str]):
         """Analyse a copy of the function with the arguments *wanted* typed.
