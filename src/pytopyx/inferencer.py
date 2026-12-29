@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import ast
 import operator
-from typing import TYPE_CHECKING, Dict, List, Optional, Set
+from typing import TYPE_CHECKING, Dict, List, Optional, Set, Tuple
 
 from .imports import NUMPY_ARRAY_FUNCS
 from .models import ClassInfo, FunctionInfo, TypeInfo

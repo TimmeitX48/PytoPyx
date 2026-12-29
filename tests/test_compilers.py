@@ -138,7 +138,7 @@ _has_compiler = find_compiler() is not None
 def test_build_pyd_and_import(tmp_path):
     pytest.importorskip("cython")
     source = SAMPLES / "fib.py"
-    out = build_pyd(source, tmp_path)
+    build_pyd(source, tmp_path)
     assert (tmp_path / "fib.pyd").is_file()
 
     probe = (

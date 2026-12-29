@@ -56,6 +56,157 @@ def _names_at_run_time(node: ast.AST) -> Iterator[str]:
                 yield from _names_at_run_time(child)
 
 
+_SIZEOF = "sizeof"
+
+
+def free_sizeof(tree: ast.Module) -> List[str]:
+    """Take the name ``sizeof`` out of all expressions.
+
+    Cython reads it as the C operator, whatever it is bound to: after ``from
+    ctypes import sizeof`` a call would return the size of a pointer.  Returns
+    descriptions of the uses that cannot be rewritten.
+    """
+    rewriter = _Sizeof()
+    if any(_SIZEOF in (getattr(n, "id", None), getattr(n, "arg", None))
+           for n in ast.walk(tree)):
+        if "globals" in _names_bound(tree):
+            return ["Cython reads 'sizeof' as an operator; rename it, or 'globals'"]
+        rewriter.visit(tree)
+    return rewriter.problems
+
+
+def _names_bound(tree: ast.AST) -> Set[str]:
+    return {
+        *_bound_here([n for n in ast.walk(tree) if isinstance(n, ast.stmt)]),
+        *(n.arg for n in ast.walk(tree) if isinstance(n, ast.arg)),
+    }
+
+
+class _Sizeof(ast.NodeTransformer):
+    """A variable of the module is read as ``globals()["sizeof"]``, one of a
+    function gets another name."""
+
+    NEW = "__ptp_sizeof__"
+
+    def __init__(self) -> None:
+        self.problems: List[str] = []
+        self.local = False
+
+    def _problem(self, node: ast.AST, what: str) -> None:
+        self.problems.append(
+            f"line {node.lineno}: Cython reads 'sizeof' as an operator; rename the {what}"
+        )
+
+    def _inside(self, local: bool, node: ast.AST) -> None:
+        """Visit what is below *node* in another scope."""
+        outer, self.local = self.local, local
+        self.generic_visit(node)
+        self.local = outer
+
+    def visit_Name(self, node: ast.Name) -> ast.expr:
+        if node.id != _SIZEOF:
+            return node
+        if self.local:
+            node.id = self.NEW
+            return node
+        new = ast.parse(f"globals()[{_SIZEOF!r}]", mode="eval").body
+        new.ctx = node.ctx
+        for n in ast.walk(new):
+            ast.copy_location(n, node)
+        return new
+
+    def visit_NamedExpr(self, node: ast.NamedExpr) -> ast.expr:
+        if node.target.id == _SIZEOF and not self.local:
+            self._problem(node, "variable")
+            return node
+        return self.generic_visit(node)
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> ast.stmt:
+        if getattr(node.target, "id", None) == _SIZEOF and not self.local:
+            self._problem(node, "variable")
+            return node
+        return self.generic_visit(node)
+
+    def visit_keyword(self, node: ast.keyword) -> ast.keyword:
+        self.generic_visit(node)
+        if node.arg == _SIZEOF:
+            node.arg, node.value = None, ast.copy_location(
+                ast.Dict([ast.copy_location(ast.Constant(_SIZEOF), node)], [node.value]), node)
+        return node
+
+    def _function(self, node):
+        for field in ("args", "returns"):
+            if getattr(node, field, None) is not None:
+                setattr(node, field, self.visit(getattr(node, field)))
+        if hasattr(node, "decorator_list"):
+            node.decorator_list = [self.visit(d) for d in node.decorator_list]
+        args = [n.arg for n in ast.walk(node.args) if isinstance(n, ast.arg)]
+        body = node.body if isinstance(node.body, list) else [ast.Expr(node.body)]
+        if _SIZEOF in args and any(
+            isinstance(n, ast.Name) and n.id == _SIZEOF for s in body for n in ast.walk(s)
+        ):
+            self._problem(node, "parameter")
+            return node
+        local = self.local
+        for n in _own_statements(body):
+            if isinstance(n, ast.Global) and _SIZEOF in n.names:
+                local = False
+                break
+        else:
+            local = local or _SIZEOF in _bound_here(body)
+        if local and any(
+            isinstance(n, (*FuncNode, ast.ClassDef)) and n.name == _SIZEOF
+            for n in _own_statements(body)
+        ):
+            self._problem(node, "function or class in it")
+            return node
+        module = ast.Module(body, [])
+        self._inside(local, module)
+        node.body = module.body if isinstance(node.body, list) else module.body[0].value
+        return node
+
+    visit_FunctionDef = visit_AsyncFunctionDef = visit_Lambda = _function
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> ast.AST:
+        if _SIZEOF in _bound_here(node.body) and any(
+            isinstance(n, ast.Name) and n.id == _SIZEOF for n in _own_statements(node.body)
+        ):
+            self._problem(node, "attribute of the class")
+            return node
+        return self.generic_visit(node)
+
+    def _comprehension(self, node):
+        first = self.visit(node.generators[0].iter)
+        bound = any(
+            isinstance(n, ast.Name) and n.id == _SIZEOF
+            for g in node.generators for n in ast.walk(g.target)
+        )
+        node.generators[0].iter = ast.Constant(None)
+        self._inside(self.local or bound, node)
+        node.generators[0].iter = first
+        return node
+
+    visit_ListComp = visit_SetComp = visit_DictComp = visit_GeneratorExp = _comprehension
+
+    # -- statements and patterns that bind a name without a Name node --------
+    def visit_alias(self, node: ast.alias) -> ast.alias:
+        if self.local and (node.asname or node.name) == _SIZEOF:
+            node.asname = self.NEW
+        return node
+
+    def _named(self, node):
+        for field in ("name", "rest"):
+            if self.local and getattr(node, field, None) == _SIZEOF:
+                setattr(node, field, self.NEW)
+        return self.generic_visit(node)
+
+    visit_ExceptHandler = visit_MatchAs = visit_MatchStar = visit_MatchMapping = _named
+
+    def visit_Nonlocal(self, node: ast.Nonlocal) -> ast.Nonlocal:
+        node.names = [self.NEW if n == _SIZEOF else n for n in node.names]
+        return node
+
+
 class DefaultNames(ast.NodeTransformer):
     """Rewrite ``def f(a=K, K=K)``.
 
@@ -163,6 +314,16 @@ class _Replace(ast.NodeTransformer):
     visit_ListComp = visit_SetComp = visit_DictComp = visit_GeneratorExp = _comprehension
 
 
+def _own_statements(stmts: List[ast.stmt]) -> Iterator[ast.AST]:
+    """All nodes of *stmts* without those of nested scopes."""
+    todo: List[ast.AST] = list(stmts)
+    while todo:
+        node = todo.pop()
+        yield node
+        if not isinstance(node, (*FuncNode, ast.ClassDef, ast.Lambda, *_COMPREHENSIONS)):
+            todo.extend(ast.iter_child_nodes(node))
+
+
 def _bound_here(stmts: List[ast.stmt]) -> Iterator[str]:
     """Names bound by *stmts* themselves, not in nested scopes."""
     todo: List[ast.AST] = list(stmts)
@@ -179,4 +340,8 @@ def _bound_here(stmts: List[ast.stmt]) -> Iterator[str]:
                 yield (node.asname or node.name).split(".")[0]
             elif isinstance(node, ast.ExceptHandler) and node.name:
                 yield node.name
+            elif type(node).__name__ in ("MatchAs", "MatchStar", "MatchMapping"):
+                name = getattr(node, "name", None) or getattr(node, "rest", None)
+                if name:
+                    yield name
             todo.extend(ast.iter_child_nodes(node))

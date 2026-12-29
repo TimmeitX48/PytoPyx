@@ -851,7 +851,8 @@ if _ptp_is_array(a, 'f', 2, -1, False) and _ptp_is_array(b, 'f', 2, -1, False):
   function and gets only tuples of ints written out there.
 
 `python tooling/bench.py` compares the speed with CPython and with code typed by
-hand.
+hand. With `--old DIR --max-slowdown 1.4` it fails if a task got slower than with the
+PytoPyx in `DIR`.
 
 ### Functions of `math`
 
@@ -1113,7 +1114,12 @@ The suite covers **17+ required patterns**:
 
 The **integration** tests additionally run the real `cython -3` compiler over
 every generated `.pyx` to prove validity. They require `Cython` + `numpy` and
-are skipped automatically if those are missing.
+are skipped automatically if those are missing. `tests/integration/test_stdlib.py` does
+the same with modules of the standard library.
+
+CI also runs `ruff check .` (undefined names, unused variables), `cargo test --workspace`
+in `tooling/vpk_packer` and `gui/native` on Windows, and compares the speed of the
+generated modules with that of the previous version.
 
 ---
 

@@ -17,6 +17,7 @@ interface; the ``.pyd`` (built from the ``.pyx``) is the runtime module.
 from __future__ import annotations
 
 import re
+from typing import Dict, Optional, Tuple
 
 # A cpdef/cdef *function* declaration line emitted by the generator, e.g.
 #   cpdef double compute(double a, double b):  # inferred: double (...)

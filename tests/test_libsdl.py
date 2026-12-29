@@ -203,7 +203,6 @@ class TestVersionAndMarkers:
             f"cp38.{own}", "none", "win32.win_amd64"
         ) == 130
         # exact platform beats a runnable-but-older one
-        other = "win_amd64" if os.name == "nt" and plat == "win_amd64" else latin
         if plat == "win_amd64":
             assert libsdl._compat_score(own, own, "win32") < libsdl._compat_score(own, own, "win_amd64")
 
