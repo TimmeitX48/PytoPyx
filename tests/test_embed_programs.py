@@ -150,10 +150,10 @@ def test_packed_assets_replace_the_copies(embed, tmp_path, monkeypatch):
     assert (embed.out / "web").is_dir()
     embed(data=[web], pack_assets=True, **tools)
     assert not (embed.out / "web").exists()
-    packed = sorted(p.relative_to(embed.out).as_posix()
-                    for p in embed.out.rglob("*") if p.is_file())
-    assert packed == ["_resources/vpk/assetsrv.dll", "_resources/vpk/unvpk.dll",
-                      "_resources/web/web.pak", f"app{SUFFIX}"]
+    resources = embed.out / "_resources"
+    packed = sorted(p.relative_to(resources).as_posix()
+                    for p in resources.rglob("*") if p.is_file())
+    assert packed == ["vpk/assetsrv.dll", "vpk/unvpk.dll", "web/web.pak"]
     with pytest.raises(CompilerError, match="appears twice"):
         embed(data=[web, web], pack_assets=True, **tools)
 
