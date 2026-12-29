@@ -123,6 +123,43 @@ class TestAliases:
 
 
 class TestVersionAndMarkers:
+    def test_versions_in_pep440_order(self):
+        order = ["1.0.dev1", "1.0a1", "1.0b2", "1.0rc1", "1.0", "1.0.post1", "1.0.post10",
+                 "1.0.1", "1.2", "1.10", "2.0rc1", "2.0", "1!0.1"]
+        assert sorted(reversed(order), key=libsdl._ver_parts) == order
+        assert libsdl._cmp("1.0", "1.0.0") == 0
+        assert libsdl._ver_parts("not a version") < libsdl._ver_parts("0.0.dev0")
+
+    def test_prerelease(self):
+        for version in ("1.0", "1.0.post1", "1.0-1", "1.0.post2+local", "2024.1"):
+            assert not libsdl._is_prerelease(version), version
+        for version in ("1.0a1", "1.0.0b2", "1.0-rc.1", "1.0.dev3", "1.0.post1.dev2"):
+            assert libsdl._is_prerelease(version), version
+
+    def test_upper_bound_excludes_its_prereleases(self):
+        assert not libsdl._satisfies("<2.0", "2.0rc1")
+        assert libsdl._satisfies("<2.0", "1.9rc1")
+        assert libsdl._satisfies("<2.0rc2", "2.0rc1")
+
+    @staticmethod
+    def _pick(*wheels):
+        releases = {}
+        for version, py, abi in wheels:
+            releases.setdefault(version, []).append({
+                "packagetype": "bdist_wheel",
+                "filename": f"foo-{version}-{py}-{abi}-any.whl"})
+        version, entry = libsdl._pick_version("foo", {"releases": releases}, None)
+        return version, entry["filename"].split("-")[2]
+
+    def test_newest_version_beats_the_better_wheel(self):
+        own = f"cp{libsdl.sys_minor()}"
+        assert self._pick(("1.0", own, own), ("2.0", own, "abi3")) == ("2.0", own)
+        assert self._pick(("1.0", own, own), ("2.0", "py3", "none")) == ("2.0", "py3")
+        assert self._pick(("2.0", "py3", "none"), ("2.0", own, own)) == ("2.0", own)
+        assert self._pick(("1.0", own, own), ("2.0rc1", own, own))[0] == "1.0"
+        assert self._pick(("1.0", own, own), ("1.0.post1", own, own))[0] == "1.0.post1"
+        assert self._pick(("1.0.1", own, own), ("1.0.post1", own, own))[0] == "1.0.1"
+
     def test_satisfies(self):
         assert libsdl._satisfies("", "3.2.1")
         assert libsdl._satisfies(">=1,<2", "1.5")
@@ -224,6 +261,31 @@ class TestFetch:
         got = libsdl.fetch(["alpha"], index=_index(tmp_path))
         assert "alpha" in got and "sdistpkg" in got
         assert (libs_dir / "sdistpkg" / "__init__.py").is_file()
+
+    @pytest.mark.parametrize("src", ["", "src/"])
+    def test_sdist_installs_only_the_library(self, tmp_path, libs_dir, src):
+        _add_pkg(tmp_path, "alpha", "1.0", deps=["sdistpkg"])
+        _add_pkg(
+            tmp_path, "sdistpkg", "0.1.0", tags=("cp27", "cp27", "any"),
+            sdist={
+                "setup.py": b"", "README.md": b"", "docs/conf.py": b"",
+                "tests/__init__.py": b"", "tests/test_it.py": b"",
+                f"{src}sdistpkg/__init__.py": b"",
+                f"{src}sdistpkg/tests/__init__.py": b"",
+                f"{src}sdistpkg/data.json": b"{}",
+                f"{src}_sdistpkg.py": b"",
+                f"{src}sdistpkg.egg-info/top_level.txt": b"_sdistpkg\nsdistpkg\n",
+            },
+        )
+        libsdl.fetch(["alpha"], index=_index(tmp_path))
+        installed = {
+            p.relative_to(libs_dir).as_posix() for p in libs_dir.rglob("*")
+            if p.is_file() and p.suffix in (".py", ".md", ".txt", ".json")
+        }
+        assert {f for f in installed if not f.startswith("alpha") and "/" in f or f.endswith(".py")} == {
+            "_sdistpkg.py", "sdistpkg/__init__.py", "sdistpkg/tests/__init__.py",
+            "sdistpkg/data.json", "alpha/__init__.py",
+        }
 
     def test_fetch_skips_unusable_dependency(self, tmp_path, libs_dir, capsys):
         _add_pkg(tmp_path, "alpha", "1.0", deps=["inert"])

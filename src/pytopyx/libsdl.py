@@ -394,20 +394,36 @@ def _wheel_tags(filename: str) -> tuple:
 # ---- version specifiers (mini-PEP 440) ---------------------------------
 
 
+_VERSION = re.compile(
+    r"v?(?:(?P<epoch>\d+)!)?(?P<release>\d+(?:\.\d+)*)"
+    r"(?:[-_.]?(?P<pre>alpha|a|beta|b|preview|pre|c|rc)[-_.]?(?P<pre_n>\d*))?"
+    r"(?P<post>-(?P<post_n1>\d+)|[-_.]?(?:post|rev|r)[-_.]?(?P<post_n2>\d*))?"
+    r"(?P<dev>[-_.]?dev[-_.]?(?P<dev_n>\d*))?"
+    r"(?:\+(?P<local>[a-z0-9]+(?:[-_.][a-z0-9]+)*))?",
+    re.IGNORECASE,
+)
+_PRE = {"alpha": "a", "beta": "b", "c": "rc", "pre": "rc", "preview": "rc"}
+
+
 def _ver_parts(v: str) -> tuple:
-    out = []
-    for t in re.split(r"[.\-+]", re.sub(r"^[vV]", "", v or "")):
-        if not t:
-            out.append(("e",))
-        elif t.isdigit():
-            out.append(("n", int(t)))
-        else:
-            m = re.match(r"(\d*)([a-zA-Z]+)(\d*)", t)
-            if m:
-                out.append(("s", m.group(1) or "", m.group(2).lower(), m.group(3) or ""))
-            else:
-                out.append(("s", "", t.lower(), ""))
-    return tuple(out)
+    """Sort key of a version in PEP 440 order; other strings sort first."""
+    v = (v or "").strip()
+    m = _VERSION.fullmatch(v)
+    if m is None:
+        return (-1, (), (v, 0), 0, 0, "")
+    release = [int(n) for n in m["release"].split(".")]
+    while release and release[-1] == 0:
+        release.pop()
+    if m["pre"]:
+        pre = m["pre"].lower()
+        stage = (_PRE.get(pre, pre), int(m["pre_n"] or 0))
+    elif m["dev"] and not m["post"]:
+        stage = ("", 0)  # 1.0.dev1 precedes 1.0a1
+    else:
+        stage = ("z", 0)
+    post = int(m["post_n1"] or m["post_n2"] or 0) if m["post"] else -1
+    dev = int(m["dev_n"] or 0) if m["dev"] else float("inf")
+    return (int(m["epoch"] or 0), tuple(release), stage, post, dev, m["local"] or "")
 
 
 def _cmp(a: str, b: str) -> int:
@@ -458,8 +474,13 @@ def _satisfies(spec: str, ver: str) -> bool:
             return False
         elif op == ">" and _cmp(ver, wanted) <= 0:
             return False
-        elif op == "<" and _cmp(ver, wanted) >= 0:
-            return False
+        elif op == "<":
+            if _cmp(ver, wanted) >= 0:
+                return False
+            # PEP 440: "<2.0" does not mean 2.0rc1.
+            if (_is_prerelease(ver) and not _is_prerelease(wanted)
+                    and _ver_parts(ver)[:2] == _ver_parts(wanted)[:2]):
+                return False
     return True
 
 
@@ -687,16 +708,18 @@ def _prune_empty(root: Path, d: Path) -> None:
 
 
 def _is_prerelease(version: str) -> bool:
-    return any([re.search(r"[a-zA-Z]", p) for p in re.split(r"[.\-]", version) if p])
+    m = _VERSION.fullmatch(version.strip())
+    return m is None or bool(m["pre"] or m["dev"])
 
 
 def _wheel_rank(cand: tuple) -> tuple:
-    return cand[0], cand[1]
+    """The version decides; the tags only choose between wheels of one version."""
+    return cand[1], cand[0]
 
 
 def _pick_version(dist: str, info: dict, spec: str) -> "tuple[Optional[str], Optional[dict]]":
-    """Choose the newest non-prerelease version with a usable wheel, favouring
-    the most compatible tag set.  Returns ``(version, file_entry)``."""
+    """Choose the newest non-prerelease version with a usable wheel, and the
+    most compatible wheel of that version.  Returns ``(version, file_entry)``."""
     cands = []
     for version, uploads in info.get("releases", {}).items():
         if not _satisfies(spec, version):
@@ -716,13 +739,40 @@ def _pick_version(dist: str, info: dict, spec: str) -> "tuple[Optional[str], Opt
     return version, fe
 
 
+#: Folders of an sdist that are not part of the library, even with __init__.py.
+_NOT_SHIPPED = {
+    "test", "tests", "testing", "doc", "docs", "example", "examples",
+    "benchmark", "benchmarks", "script", "scripts", "tool", "tools",
+}
+
+
+def _sdist_packages(members, dist: str, version: str) -> "tuple[str, set[str]]":
+    """Folder of the sdist that holds the packages (with a final slash) and
+    their names.  ``src/`` wins over the top folder."""
+    found: "dict[str, set[str]]" = {}
+    for name in members:
+        folder, _, file = name.rpartition("/")
+        base, _, package = folder.rpartition("/")
+        if file not in ("__init__.py", "__init__.pyw"):
+            continue
+        if not base.startswith(f"{dist}-{version}") or base.partition("/")[2] not in ("", "src"):
+            continue
+        if package not in _NOT_SHIPPED or package == dist:
+            found.setdefault(base + "/", set()).add(package)
+    if not found:
+        return "", set()
+    base = max(found, key=lambda b: b.endswith("/src/"))
+    return base, found[base]
+
+
 def _install_sdist(info: dict, root: Path, dist: str, version: str) -> "list[str]":
     """Try to install *dist* from its source distribution (sdist).
 
-    Finds the Python package directory inside the tarball (``{name}-{ver}/<pkg>``
-    or ``.../src/<pkg>``), extracts its files into *root* and returns the list
-    of installed relative paths.  Empty list when the sdist exposes no clearly
-    importable package.  Only used when no compatible wheel exists.
+    Copies the packages found in ``{name}-{ver}/`` or ``{name}-{ver}/src/`` and
+    the single modules its ``top_level.txt`` lists, but not ``setup.py``, tests
+    or documentation.  Returns the list of installed relative paths, empty when
+    the sdist exposes no clearly importable package.  Only used when no
+    compatible wheel exists.
     """
     releases = info.get("releases") or {}
     uploads = releases.get(version) or []
@@ -736,46 +786,33 @@ def _install_sdist(info: dict, root: Path, dist: str, version: str) -> "list[str
     try:
         _download(sdist["url"], dl, (sdist.get("digests") or {}).get("sha256"))
         with tarfile.open(dl) as tf:
-            members = [m.name for m in tf.getmembers() if not m.isdir()]
-        # locate ``<pkg>/__init__.py`` under ``{root}/{pkg}`` or ``{root}/src/{pkg}``
-        pkg_dirs: "set[str]" = set()
-        normalized = {posixpath.normpath(m) for m in members}
-        for name in normalized:
-            parts = name.split("/")
-            if parts[-1] not in ("__init__.py", "__init__.pyw"):
-                continue
-            if len(parts) < 3:
-                continue
-            candidate = (parts[0] + "/" if len(parts) == 3 else "")
-            if len(parts) == 3 and parts[0].startswith(f"{dist}-{version}"):
-                pkg_dirs.add((parts[0], parts[1]))
-            elif len(parts) == 4 and parts[0].startswith(f"{dist}-{version}") and parts[1] == "src":
-                pkg_dirs.add((parts[0], parts[2]))
-        if not pkg_dirs:
-            return []
-        root_name, _ = sorted(pkg_dirs)[0]
-        root_len = len(root_name) + 1
-        files = []
-        for name in sorted(normalized):
-            if not name.startswith(f"{root_name}/"):
-                continue
-            rel = name[root_len:]  # e.g. "pkg/__init__.py" or "src/pkg/__init__.py"
-            if rel.startswith("src/"):
-                rel = rel[len("src/"):]
-            if not rel or rel.endswith("/"):
-                continue
-            target = root / rel
-            if not str(target.resolve()).startswith(str(root.resolve())):
-                continue
-            target.parent.mkdir(parents=True, exist_ok=True)
-            with tarfile.open(dl) as tf:
-                raw = tf.extractfile(name)
+            members = {posixpath.normpath(m.name): m for m in tf.getmembers() if not m.isdir()}
+            base, packages = _sdist_packages(members, dist, version)
+            if not packages:
+                return []
+            wanted = set(packages)
+            for name, member in members.items():
+                if name.endswith(".egg-info/top_level.txt") and name.count("/") <= base.count("/") + 1:
+                    listing = tf.extractfile(member)
+                    if listing is not None:
+                        tops = listing.read().decode("utf-8", "replace").split()
+                        wanted.update(f"{top}.py" for top in tops)
+            files = []
+            for name in sorted(members):
+                rel = name[len(base):]
+                if not name.startswith(base) or rel.split("/")[0] not in wanted:
+                    continue
+                target = root / rel
+                if not target.resolve().is_relative_to(root.resolve()):
+                    continue
+                raw = tf.extractfile(members[name])
                 if raw is None:
                     continue
+                target.parent.mkdir(parents=True, exist_ok=True)
                 with open(target, "wb") as out:
                     shutil.copyfileobj(raw, out)
-            files.append(rel)
-        return files
+                files.append(rel)
+            return files
     finally:
         dl.unlink(missing_ok=True)
 

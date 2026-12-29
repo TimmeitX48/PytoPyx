@@ -22,6 +22,7 @@ from typing import Dict, List, Optional, Set
 
 from .arrays import CASTS, SUPPORT, SUPPORT4
 from .boxing import OBJECT_MARK, Boxer
+from .cythonsafe import DefaultNames, drop_type_params
 from .libm import support as math_support
 from .models import Annotation, TypeInfo
 from .prover import (
@@ -112,6 +113,8 @@ class PyxGenerator:
         self.warnings: List[str] = []
         # Identifiers of the source that no Cython version accepts.
         self.reserved: List[str] = []
+        # Descriptions of syntax that no Cython version accepts.
+        self.unsupported: List[str] = []
         # .pxd interface files needed for cross-module cimport: alias -> content.
         self.pxds: Dict[str, str] = {}
         self._decls: List[str] = []
@@ -130,6 +133,9 @@ class PyxGenerator:
         self._decls = []
         self._support = self._narrow = False
         self._warn_reserved(tree)
+        self.unsupported = drop_type_params(tree)
+        self.warnings += self.unsupported
+        tree = DefaultNames().visit(tree)
         # Import plans are keyed by the identity of the original nodes.
         unknown = self._unknown_names(tree)
         plans = {

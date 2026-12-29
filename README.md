@@ -880,6 +880,9 @@ dominated by library calls gains nothing.
   module instead (pickling such classes fails).
 * Cython keywords (`include`, `cdef`, `cimport`, ...) cannot be used as names; a
   warning tells which one to rename.
+* `def f[T](x: T)` is compiled without its type parameters. Generic classes
+  (`class A[T]`), `type X = ...` and functions that use `T` in their body are
+  reported before the build. Use `TypeVar` and `Generic` there.
 * `range(n)` with a typed counter raises `OverflowError` for `n` above 2**63.
 * The experimental Rust backend still types ints as `i64`, see below.
 
@@ -972,6 +975,7 @@ PytoPyx/
 │   ├── libm.py            # math functions called in C
 │   ├── boxing.py          # keeps Python semantics where C arithmetic differs
 │   ├── inferencer.py      # type heuristics of the Rust backend
+│   ├── cythonsafe.py      # rewrites Python syntax Cython does not accept
 │   ├── generator.py       # AST pass 2: PyxGenerator (emits .pyx source)
 │   ├── optimize.py        # constant folding, dead-stores, direct iteration
 │   ├── translator.py      # Translator orchestrator
