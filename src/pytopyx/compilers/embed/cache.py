@@ -53,6 +53,7 @@ _TRANSLATE_IMPL = (
     "dense.py",
     "libm.py",
     "boxing.py",
+    "cythonsafe.py",
     "generator.py",
     "optimize.py",
     "models.py",

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import stat
@@ -53,7 +54,13 @@ from .pack import (
 )
 from .runtime import external_dlls, ship_python_runtime, ship_tcl, ship_vc_runtime, without_stdlib
 from .inno import _INNO_FILES, _resolve_iscc, _run_installer
-from ..toolkit import _check_reserved, _work_dir, _write_pxd_deps
+from ..toolkit import (
+    _ccache_key,
+    _ccache_root,
+    _check_reserved,
+    _work_dir,
+    _write_pxd_deps,
+)
 from ...depgraph import DependencyGraph, module_name
 from ...imports import parse_file
 from ...packages import installed_signature
@@ -127,6 +134,34 @@ def _remove_copied_code(out_dir: Path, code: "Sequence[Path]") -> None:
                 old.unlink()
         except OSError:
             pass
+
+
+def _replace_programs(out_dir: Path, programs: "Sequence[Path]") -> None:
+    """Remember the *programs* built into *out_dir* and delete those of the
+    previous build, which may have had other names.
+
+    The list is kept in the cache folder.  A file that is not on it, or was
+    changed since, is not ours to delete."""
+    folder = os.path.normcase(out_dir.resolve())
+    record = _ccache_root() / "programs" / _ccache_key(folder)
+    current = {os.path.normcase(p.name) for p in programs}
+    try:
+        previous = dict(json.loads(record.read_text(encoding="utf-8")))
+    except (OSError, ValueError, TypeError):
+        previous = {}
+    for name, digest in previous.items():
+        old = out_dir / Path(name).name
+        try:
+            if os.path.normcase(old.name) not in current and _sha256_file(old) == digest:
+                old.unlink()
+        except OSError:
+            pass  # already gone or running
+    built = {p.name: _sha256_file(p) for p in programs if p.parent == out_dir}
+    try:
+        record.parent.mkdir(parents=True, exist_ok=True)
+        record.write_text(json.dumps(built), encoding="utf-8")
+    except OSError:
+        pass
 
 
 def _fill_packages(embed_files: "dict[str, Path]", work: Path) -> None:
@@ -449,11 +484,6 @@ def _build_embed(
 
     if main_module is None:
         main_module = module_stem(sources[0])
-
-    # Clean stale executables left by earlier builds so only the current
-    # one remains in *out_dir*.
-    for old in out_dir.glob("*.exe"):
-        old.unlink(missing_ok=True)
 
     # --- Resolve method ---
     # Embedding only supports Cython's --embed-modules (>= 3.0).  The old
@@ -845,12 +875,19 @@ def _build_embed(
     exe_stem = exe_name or main_module
     exe_name_full = exe_stem + (".exe" if sys.platform == "win32" else "")
     exe_path = out_dir / exe_name_full
+    # Linked elsewhere first: a failed build keeps the previous program.
+    linked = work / "link" / exe_path.name
+    linked.parent.mkdir()
     _link_embed_cached(
-        compiler, main_c, obj_files, exe_path, py, windowed=windowed, cache=cache
+        compiler, main_c, obj_files, linked, py, windowed=windowed, cache=cache
     )
-
-    if not exe_path.is_file():
+    if not linked.is_file():
         raise CompilerError(f"build finished but {exe_path} was not produced")
+    try:
+        shutil.copy2(linked, exe_path)
+    except PermissionError as exc:
+        raise CompilerError(f"cannot replace {exe_path}: close the program first") from exc
+    programs = [exe_path]
 
     # All project modules are embedded into the exe.  The only runtime
     # dependency is the Python DLL (CPython on Windows is a DLL); copy it
@@ -1047,7 +1084,11 @@ def _build_embed(
                 shipped += [Path(d).name for d in data]
             shipped = [name for name in shipped if (out_dir / name).exists()]
             _write_installer_script(out_dir, exe_name_full, shipped)
-        _run_installer(out_dir)
+        earlier = {p: p.stat().st_mtime_ns for p in out_dir.glob("*.exe")}
+        setup = _run_installer(out_dir)
+        if setup is not None and setup.stat().st_mtime_ns != earlier.get(setup):
+            programs.append(setup)
+    _replace_programs(out_dir, programs)
 
     if log_entries and log_path is not None:
         log_path.parent.mkdir(parents=True, exist_ok=True)
