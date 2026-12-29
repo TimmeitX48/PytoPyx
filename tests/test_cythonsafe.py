@@ -122,3 +122,83 @@ def test_translation_cache_depends_on_the_rewrites():
     from pytopyx.compilers.embed import cache
 
     assert "cythonsafe.py" in cache._TRANSLATE_IMPL
+
+
+SIZEOF = '''
+import ctypes
+from ctypes import sizeof
+
+class P(ctypes.Structure):
+    _fields_ = [("a", ctypes.c_int), ("b", ctypes.c_double)]
+
+class Box:
+    size = sizeof(P)
+
+class Method:
+    def sizeof(self, k=sizeof(ctypes.c_int)): return k, sizeof(P)
+
+def loaded(): return sizeof(P), f"{sizeof(P)}", (lambda: sizeof(P))()
+def local():
+    sizeof = lambda *a: a
+    total = sizeof("abc")
+    def inner():
+        nonlocal sizeof
+        sizeof = max
+        return sizeof(1, 2)
+    return total, inner(), sizeof(3, 4), [sizeof(i, 7) for i in (6, 8)]
+def number():
+    sizeof = 0.5
+    for i in range(3):
+        sizeof += 1.5
+    return sizeof
+def imported():
+    from ctypes import sizeof
+    return sizeof(ctypes.c_short)
+def caught():
+    try:
+        raise ValueError(5)
+    except ValueError as sizeof:
+        return sizeof.args
+def keyword(**kw): return kw
+def unused(sizeof=3): return 4
+def change():
+    global sizeof
+    sizeof = str
+    return sizeof(12)
+
+print(loaded(), local(), number(), imported(), caught(), unused())
+print(Box.size, Method().sizeof(), keyword(a=1, sizeof=2, **{"b": 3}), [sizeof for sizeof in (1, 2)])
+print(change(), sizeof(3), sizeof is str)
+'''
+
+
+@pytest.mark.parametrize("trust", [True, False])
+def test_sizeof_is_no_operator(tmp_path, trust):
+    expected = io.StringIO()
+    with contextlib.redirect_stdout(expected):
+        exec(compile(SIZEOF, "mod", "exec"), {"__name__": "mod"})
+    t = translate(tmp_path, SIZEOF, trust_annotations=trust)
+    assert not t.generator.unsupported
+    assert compiled_output(tmp_path, t.result_source) == expected.getvalue()
+
+
+@pytest.mark.parametrize("code, line", [
+    ("def f(sizeof):\n    return sizeof\n", 1),
+    ("x = 1\ng = lambda sizeof: sizeof + 1\n", 2),
+    ("class A:\n    sizeof = 4\n", 1),
+    ("class A:\n    def sizeof(self): pass\n    size = sizeof\n", 1),
+    ("print(sizeof := 3)\n", 1),
+    ("sizeof: int = 3\n", 1),
+    ("def f():\n    def sizeof(): pass\n    return sizeof\n", 1),
+])
+def test_sizeof_that_has_to_be_renamed(tmp_path, code, line):
+    t = translate(tmp_path, code)
+    assert [w for w in t.warnings if w.startswith(f"line {line}: ") and "sizeof" in w]
+    with pytest.raises(CompilerError, match="sizeof"):
+        _check_reserved(t, "mod.py")
+
+
+def test_sizeof_elsewhere_changes_nothing(tmp_path):
+    code = "import ctypes\ndef f(x):\n    return ctypes.sizeof(x), x.sizeof\n"
+    source = translate(tmp_path, code).result_source
+    assert "globals" not in source and "ctypes.sizeof(x), x.sizeof" in source

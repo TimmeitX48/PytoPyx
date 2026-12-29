@@ -203,7 +203,6 @@ def _platform_search_dirs(
 ) -> List[Path]:
     """Ordered search directories for resolving imported DLLs to disk."""
     dirs: List[Path] = []
-    parent = pyd.parent
     for d in _package_native_dirs(pyd):
         if d.is_dir() and d not in dirs:
             dirs.append(d)

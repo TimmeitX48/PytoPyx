@@ -73,7 +73,7 @@ def main() -> None:
     logger.info("Инициализация JSON Viewer")
 
     api = Api()
-    window = webview.create_window(
+    webview.create_window(
         "JSON Viewer",
         url=build_frontend_url(),
         js_api=api,

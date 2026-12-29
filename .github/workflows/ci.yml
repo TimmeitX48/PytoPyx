@@ -7,6 +7,57 @@ on:
   workflow_dispatch:
 
 jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install ruff==0.17.8
+      - run: ruff check --output-format=github .
+
+  rust:
+    name: Rust tests (${{ matrix.crate }})
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        crate: [tooling/vpk_packer, gui/native]
+    steps:
+      - uses: actions/checkout@v4
+      # The tests of gui/native load the DLL of Python.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: cargo test --locked --workspace
+        working-directory: ${{ matrix.crate }}
+
+  speed:
+    name: speed compared with the previous version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e ".[cython]"
+      - name: Compare the generated modules
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          # A run started by hand is compared with master.
+          git rev-parse --quiet --verify "$BASE^{commit}" || BASE=origin/master
+          git worktree add --detach "$RUNNER_TEMP/old" "$BASE"
+          python tooling/bench.py --old "$RUNNER_TEMP/old" --max-slowdown 1.4 --csv speed.csv
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: speed
+          path: speed.csv
+
   obfuscation:
     runs-on: ubuntu-latest
     strategy:

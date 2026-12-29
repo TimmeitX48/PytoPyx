@@ -494,7 +494,6 @@ def _build_embed(
             "embed requires Cython >= 3.0 (for --embed-modules); "
             f"detected {cython_ver or 'none'}"
         )
-    use_embed_modules = True
 
     # --- Auto-collect modules & libraries ---
     # module name -> source file for every project module we embed.
