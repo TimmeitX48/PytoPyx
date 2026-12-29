@@ -39,6 +39,7 @@ from typing import Dict, List, Optional, Set, Tuple
 from .dense import make_twin, prove
 from .libm import MAX_EXPONENT, NUMPY_POWER, NUMPY_POWER4, PREFIX
 from .prover import (
+    CHECKS,
     _CTYPE,
     _MATH_FLOAT,
     _REASON,
@@ -48,10 +49,12 @@ from .prover import (
     FastBody,
     FunctionFacts,
     _all_names,
+    _args_of,
     _FunctionProver,
     _Rename,
     _Specializer,
     const_int,
+    copy_tree,
 )
 
 #: Marker calls, printed as C casts by the generator.
@@ -262,6 +265,11 @@ cdef object _ptp_number4(double x, int tag):
 '''
 
 MAX_NDIM = 4
+#: functions that call no Python code when they get numbers and arrays.
+_PURE_BUILTINS = frozenset("len range min max abs float int bool round".split())
+_NUMPY_CALLS = frozenset(
+    "zeros ones empty full zeros_like ones_like empty_like float64 float32 int64 int32".split()
+)
 #: kinds of array views: ``w`` may be written, ``c`` is read-only.
 _VIEWS: Dict[str, Tuple[str, int]] = {}
 #: element type -> kind of an element, C type, name in numpy.
@@ -335,6 +343,25 @@ def _nonzero(node: ast.expr) -> bool:
     return isinstance(node, ast.Constant) and type(node.value) in (int, float) and node.value != 0
 
 
+class _Stored(ast.expr):
+    """What a name gets from a tuple that was stored in a list: the object of
+    *value*, as calculated some time before."""
+
+    _fields = ("value",)
+
+
+#: functions of ``heapq`` and methods of a list -> possible numbers of arguments.
+_HEAP_CALLS = {"heappush": (2,), "heappop": (1,), "heapify": (1,)}
+_LIST_CALLS = {"append": (1,), "pop": (0, 1), "clear": (0,)}
+
+
+def _tuple_of(node: ast.AST, size: Optional[int] = None) -> bool:
+    return (
+        isinstance(node, ast.Tuple) and size in (None, len(node.elts))
+        and not any(isinstance(e, ast.Starred) for e in node.elts)
+    )
+
+
 class _ArrayProver(_FunctionProver):
     """Knows views of arrays and the numbers that come out of them."""
 
@@ -353,9 +380,97 @@ class _ArrayProver(_FunctionProver):
                         self._bind(t.id, v)
             elif isinstance(n, ast.NamedExpr):
                 self._bind(n.target.id, None)
+        for n, _ in self.nodes:
+            if isinstance(n, ast.For):
+                self._constant_rows(n)
+        for name in list(self.bindings):
+            self._queue(name)
         for name in (*self.opaque, *self.exact):
             if name in self.bindings:
                 self._bind(name, None)
+
+    def _unpack(self, targets: List[ast.expr], values: List[List[ast.AST]]) -> None:
+        for t, column in zip(targets, values):
+            self.bindings[t.id].remove(None)
+            for v in column:
+                self._bind(t.id, v)
+
+    def _constant_rows(self, loop: ast.For) -> None:
+        """``for dx, dy in ((1, 0), (0, 1)):``"""
+        t, rows = loop.target, loop.iter
+        if (
+            isinstance(t, ast.Tuple) and all(isinstance(e, ast.Name) for e in t.elts)
+            and isinstance(rows, (ast.Tuple, ast.List)) and rows.elts
+            and all(_tuple_of(r, len(t.elts)) for r in rows.elts)
+            and all(const_int(e) is not None for r in rows.elts for e in r.elts)
+        ):
+            self._unpack(t.elts, [list(column) for column in zip(*(r.elts for r in rows.elts))])
+
+    def _queue(self, name: str) -> None:
+        """``f, x, y = heappop(queue)``: if the list never leaves the function
+        and only gets tuples written out there, these are their elements."""
+        rows: List[ast.AST] = []
+        for v in self.bindings[name]:
+            if not isinstance(v, ast.List):
+                return
+            rows += v.elts
+        if name in self.captured or name in {a.arg for a in _args_of(self.node)}:
+            return
+        popped = []
+        for use in self._loads(name):
+            p = self.parent.get(id(use))
+            if isinstance(p, ast.Attribute) and p.value is use:
+                p = self.parent.get(id(p))
+            if isinstance(p, ast.Call):
+                called = self._list_call(p, use)
+                if called in ("heappush", "append"):
+                    rows.append(p.args[-1])
+                elif called in ("heappop", "pop"):
+                    popped.append(self.parent.get(id(p)))
+                elif not called:
+                    return
+                continue
+            child = use
+            if isinstance(p, (ast.BoolOp, ast.UnaryOp)):
+                child, p = p, self.parent.get(id(p))
+            if not isinstance(p, (ast.While, ast.If)) or p.test is not child:
+                return
+        if not rows or not _tuple_of(rows[0]):
+            return
+        size = len(rows[0].elts)
+        if not all(_tuple_of(r, size) for r in rows):
+            return
+        for s in popped:
+            if isinstance(s, ast.Assign) and len(s.targets) == 1:
+                t = s.targets[0]
+                if _tuple_of(t, size) and all(isinstance(e, ast.Name) for e in t.elts):
+                    self._unpack(t.elts, [
+                        [_Stored(e) for e in column] for column in zip(*(r.elts for r in rows))])
+
+    def _list_call(self, call: ast.Call, use: ast.Name) -> Optional[str]:
+        """Name of the harmless function *call* applies to the list *use*."""
+        f, owner = call.func, self.owner
+        if call.keywords or any(isinstance(a, ast.Starred) for a in call.args):
+            return None
+
+        def is_global(name: str) -> bool:
+            return name not in self.bindings and name not in self.facts.shadow and (
+                name not in {a.arg for a in _args_of(self.node)})
+
+        if isinstance(f, ast.Attribute) and f.value is use:
+            name, table = f.attr, _LIST_CALLS
+        else:
+            if not call.args or call.args[0] is not use or any(a is use for a in call.args[1:]):
+                return None
+            name, table = None, _HEAP_CALLS
+            if isinstance(f, ast.Name) and is_global(f.id):
+                if f.id == "len" and owner.is_builtin("len"):
+                    return "len"
+                name = owner.heapq_direct.get(f.id)
+            elif isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name):
+                if f.value.id in owner.heapq_names and is_global(f.value.id):
+                    name = f.attr
+        return name if len(call.args) in table.get(name, ()) else None
 
     # -- kinds ------------------------------------------------------------
     def _solve(self, banned: Set[str], typed_params: Set[str]) -> None:
@@ -404,6 +519,9 @@ class _ArrayProver(_FunctionProver):
         return UNKNOWN
 
     def kind(self, node: ast.AST) -> Optional[str]:
+        if isinstance(node, _Stored):
+            k = self.kind(node.value)
+            return k if k is None else "int" if k in ("int", "index") else UNKNOWN
         if isinstance(node, ast.Name) and node.id not in self.exact:
             if self.env.get(node.id) == "cint":
                 return "int"
@@ -680,9 +798,19 @@ class ArraySpecializer(_Specializer):
         """The bodies for :data:`VARIANTS`."""
         out: List[FastBody] = []
         self.done = out
+        if not self._possible() or not any(
+            isinstance(n, (ast.For, ast.While)) for n, _ in self.base.nodes
+        ):
+            return out
+        self.base._collect()
+        self._guess_all()
+        if not self.arrays:
+            return out
         for suffix, elements in VARIANTS:
             self.suffix, self.elements = suffix, elements
-            body = self._build()
+            body = self._build(self.constants) if self.constants else None
+            if body is None:
+                body = self._build({})
             if body is not None and self._is_new(body):
                 out.append(body)
         return out
@@ -693,33 +821,94 @@ class ArraySpecializer(_Specializer):
                  if k in _VIEWS]
         return all(e in views for e in self.elements.values())
 
-    def _build(self) -> Optional[FastBody]:
+    def _guess_all(self) -> None:
+        """What the arguments and the module variables used here may be."""
         base, facts = self.base, self.facts
-        if not self._possible() or not any(
-            isinstance(n, (ast.For, ast.While)) for n, _ in base.nodes
-        ):
-            return None
-        base._collect()
-        arrays: Dict[str, Tuple[str, int]] = {}
-        wanted: Dict[str, str] = {}
-        guessed: Set[str] = set()
+        self.arrays: Dict[str, Tuple[str, int]] = {}
+        self.scalars: Dict[str, str] = {}
+        self.constants: Dict[str, str] = {}
         a = self.node.args
         for p in [*a.posonlyargs, *a.args, *a.kwonlyargs]:
             if p.arg in base.captured or p.arg in facts.typed_args:
                 continue
             guess = self._guess_array(p.arg)
             if guess is not None:
-                guessed.add(guess[0])
-                arrays[p.arg] = self.elements.get(guess[0], guess[0]), guess[1]
+                self.arrays[p.arg] = guess
                 continue
             scalar = self._guess(p)
             if scalar is not None:
-                wanted[p.arg] = scalar
-        if not guessed >= self.elements.keys():
+                self.scalars[p.arg] = scalar
+        params = {p.arg for p in _args_of(self.node)}
+        taken = params | set(base.bindings) | base.captured | facts.shadow
+        constants = {
+            n.id: self.owner.constants[n.id] for n, _ in base.nodes
+            if isinstance(n, ast.Name) and n.id in self.owner.constants and n.id not in taken
+        }
+        if constants and base._builtin("globals") and self._sealed(params):
+            self.constants = constants
+
+    def _sealed(self, params: Set[str]) -> bool:
+        """Can nothing the function does change a variable of the module?
+
+        True if it only calls builtins and functions of math and numpy that
+        run no other Python code."""
+        owner, base = self.owner, self.base
+        resolver = owner.resolver
+        local = params | set(base.bindings) | self.facts.shadow | {
+            n.id for n in ast.walk(ast.Module(self.node.body, []))
+            if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load)
+        }
+
+        def module(node: ast.AST) -> bool:
+            return isinstance(node, ast.Name) and node.id not in local and (
+                node.id in owner.math_names
+                or resolver is not None and resolver.is_numpy_module(node.id)
+            )
+
+        def known(name: str) -> bool:
+            """A function or a number that is not a variable of the function."""
+            if name in owner.constants or name in owner.math_direct:
+                return True
+            if resolver is not None and resolver.numpy_direct_name(name) in _NUMPY_CALLS:
+                return True
+            return name in _PURE_BUILTINS and owner.is_builtin(name)
+
+        for n in ast.walk(ast.Module(self.node.body, [])):
+            if isinstance(n, ast.Name):
+                if not (n.id in local or known(n.id) or module(n)):
+                    return False
+            elif isinstance(n, ast.Attribute):
+                if not isinstance(n.ctx, ast.Load) or not (
+                    module(n.value) or n.attr in ("shape", "size", "ndim", "copy")
+                ):
+                    return False
+            elif isinstance(n, ast.Call):
+                f = n.func
+                if isinstance(f, ast.Name):
+                    if f.id in local:
+                        return False
+                elif not isinstance(f, ast.Attribute) or not (
+                    f.attr == "copy" or module(f.value) and (
+                        f.value.id in owner.math_names or f.attr in _NUMPY_CALLS)
+                ):
+                    return False
+            elif isinstance(n, (
+                ast.With, ast.Try, ast.Import, ast.ImportFrom, ast.JoinedStr, ast.Raise,
+            )):
+                return False
+        return True
+
+    def _build(self, constants: Dict[str, str]) -> Optional[FastBody]:
+        if not {e for e, _ in self.arrays.values()} >= self.elements.keys():
             return None
+        arrays = {n: (self.elements.get(e, e), d) for n, (e, d) in self.arrays.items()}
+        wanted = {**self.scalars, **constants}
+        params = {p.arg for p in _args_of(self.node)} - self.facts.typed_args.keys()
         opaque: Set[str] = set()
         self.small = False
         while arrays:
+            if constants and not params <= {*arrays, *wanted}:
+                return None  # an argument of any type may run any code
             done = self._attempt(arrays, wanted, opaque)
             if isinstance(done, FastBody):
                 return done
@@ -816,7 +1005,7 @@ class ArraySpecializer(_Specializer):
     def _template(self, arrays) -> Tuple[ast.AST, Dict[str, int], List[int]]:
         """Copy of the function with ``x, y = p[i]`` written out, the row
         lengths that takes, and the indexes that have to be ints."""
-        node = copy.deepcopy(self.node)
+        node = copy_tree(self.node)
         cols: Dict[str, int] = {}
         index: List[ast.expr] = []
         for n in ast.walk(ast.Module(node.body, [])):
@@ -833,7 +1022,7 @@ class ArraySpecializer(_Specializer):
             row = [
                 ast.Subscript(
                     ast.Name(name, ast.Load()),
-                    ast.Tuple([copy.deepcopy(v.slice), ast.Constant(j)], ast.Load()),
+                    ast.Tuple([copy_tree(v.slice), ast.Constant(j)], ast.Load()),
                     ast.Load(),
                 )
                 for j in range(count)
@@ -885,7 +1074,7 @@ class ArraySpecializer(_Specializer):
         template, cols, rows = self._template(arrays)
 
         # First with everything taken from C variables that looks possible.
-        trial = copy.deepcopy(template)
+        trial = copy_tree(template)
         plain = _FunctionProver(self.owner, FunctionFacts(trial, self.facts.qual))
         self._rename_where(plain, cname, lambda n: (
             n.id in wanted or self._candidate(plain, n)
@@ -939,7 +1128,7 @@ class ArraySpecializer(_Specializer):
                 return {n for n in cols}
 
         # ... then with the object wherever an object is needed.
-        body = copy.deepcopy(template)
+        body = copy_tree(template)
         cview = {n: unique(n + self.suffix) for n in sorted(views & reads)}
         plain = _FunctionProver(self.owner, FunctionFacts(body, self.facts.qual))
         rename = {**cname, **cview}
@@ -973,6 +1162,10 @@ class ArraySpecializer(_Specializer):
                 f"type({{0}}) is int and {-SMALL} <= {{0}} <= {SMALL}"
                 if k == "index" and self.small else
                 "int" if k == "index" else "number" if n in number else "float")
+            if n in self.constants:
+                # Like any variable of a module it may be missing.
+                fast.checks[n] = cname[n], f"{n!r} in globals() and " + CHECKS.get(
+                    fast.checks[n][1], fast.checks[n][1])
         for n, (e, d) in arrays.items():
             name = _ELEMENTS[e][2]
             fast.checks[n] = cname[n], (
@@ -1516,7 +1709,7 @@ class _Lower:
             s.value = self.expr(s.value, "c4" if k == "npf4" else "c")
             s.target = self._target(t)
             return [s, *self._set_tags(tags)]
-        value = self.arithmetic(copy.deepcopy(load), s.op, s.value, k)
+        value = self.arithmetic(copy_tree(load), s.op, s.value, k)
         if k == "npi" and self.p.kind(load) == "npi4":
             value = self._call("_ptp_store4_int64", value)
         return [ast.Assign([self._target(t)], value), *self._set_tags(tags)]
