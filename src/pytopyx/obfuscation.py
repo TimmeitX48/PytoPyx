@@ -12,7 +12,7 @@ import secrets
 import symtable
 import tokenize
 
-from .string_obfuscation.xor import decoder_assignment
+from .string_obfuscation.xor import decoded_names, decoder_assignment
 
 FUNCTION = (ast.FunctionDef, ast.AsyncFunctionDef)
 DEFINITION = FUNCTION + (ast.ClassDef,)
@@ -173,22 +173,20 @@ def build_sources(files):
     return {name: transform(mod, plan, strings=True) for name, mod in modules.items()}
 
 
-def check_tree(mod, result, plan, helper, values, strip, removed_header):
+def check_tree(mod, result, plan, literals, strip, removed_header):
     """Undo only planned substitutions in memory and reject other syntax changes."""
     names = {new: old for old, new in plan.names.items()}
     files = {new.stem: old.stem for old, new in plan.files.items()}
 
+    values = {name: value for value, name in literals.items()}
+
     class Restore(ast.NodeTransformer):
-        def visit_Subscript(self, node):
-            if isinstance(node.value, ast.Name) and node.value.id == helper:
-                return ast.Constant(value=values[node.slice.value])
-            return self.generic_visit(node)
+        def visit_Name(self, node):
+            return ast.Constant(value=values[node.id]) if node.id in values else node
 
     tree = ast.parse(result, str(mod.path))
     if values:
-        tree.body = [node for node in tree.body if not (
-            isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
-            and node.targets[0].id == helper)]
+        tree.body = [node for node in tree.body if decoded_names(node) != list(values)]
         Restore().visit(tree)
     for node in ast.walk(tree):
         if isinstance(node, ast.Name):
@@ -219,9 +217,8 @@ def check_tree(mod, result, plan, helper, values, strip, removed_header):
 def transform(mod, plan, strings=False, strip=False):
     edits = {}
     protected = set()
-    indices = {}
+    literals = {}
     removed_header = False
-    helper = plan.fresh()
     nodes = list(ast.walk(mod.tree))
     for node in nodes:
         # Literal patterns, annotations and f-string text have special grammar/semantics.
@@ -273,8 +270,13 @@ def transform(mod, plan, strings=False, strip=False):
                         break
         elif (strings and isinstance(node, ast.Constant) and isinstance(node.value, str)
               and node.kind is None and node not in protected):
-            indices.setdefault(node.value, len(indices))
-            edits[mod.span(node)] = f"{helper}[{indices[node.value]}]"
+            if node.value not in literals:
+                literals[node.value] = plan.fresh()
+            start, end = mod.span(node)
+            # ``x if y else"text"`` needs no spaces, a name does.
+            before = " " * (start > 0 and mod.source[start - 1].isidentifier())
+            after = " " * mod.source[end:end + 1].isidentifier()
+            edits[start, end] = before + literals[node.value] + after
     previous = None
     for token in mod.tokens:
         if token.type == tokenize.NAME and previous in {"def", "class"}:
@@ -298,7 +300,7 @@ def transform(mod, plan, strings=False, strip=False):
         cursor = end
     parts.append(mod.source[cursor:])
     result = "".join(parts)
-    if indices:
+    if literals:
         header = [n for n in mod.tree.body if n in mod.docs or
                   (isinstance(n, ast.ImportFrom) and n.module == "__future__")]
         inserted = header[-1].end_lineno + 1 if header else min(
@@ -306,8 +308,8 @@ def transform(mod, plan, strings=False, strip=False):
         if header and any(n not in header and n.lineno < inserted for n in mod.tree.body):
             raise ValueError(f"{mod.path}: separate the module header and statements onto distinct lines")
         lines = result.split("\n")
-        lines.insert(inserted - 1, decoder_assignment(helper, indices))
+        lines.insert(inserted - 1, decoder_assignment(literals))
         result = "\n".join(lines)
     compile(result, str(mod.path), "exec", dont_inherit=True)
-    check_tree(mod, result, plan, helper, list(indices), strip, removed_header)
+    check_tree(mod, result, plan, literals, strip, removed_header)
     return result

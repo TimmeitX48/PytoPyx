@@ -51,6 +51,8 @@ shebangs and encoding declarations. This changes `__doc__`.
 
 Use an empty output directory outside the source tree. Keep the original sources for
 debugging and rollback. Tracebacks show transformed names. The XOR decoder adds one line.
+Every string becomes a variable of the module. A compiled module declares them in C, so
+reading one is as fast as reading a literal.
 Its implementation is in [string_obfuscation/xor.py](src/pytopyx/string_obfuscation/xor.py).
 
 Only the selected tree is processed. Imports are never followed into system or
@@ -842,6 +844,11 @@ if _ptp_is_array(a, 'f', 2, -1, False) and _ptp_is_array(b, 'f', 2, -1, False):
   runs if the conditions found in the loops hold on entry, such as
   `n <= a.shape[0]`. Otherwise every index is checked, as in Python.
 * Slices, method calls and `return a` use the array object itself.
+* A number of the module that is assigned once (`WINDOW = 3`) is checked and read once,
+  on entry. This needs a function that calls only builtins, `math` and numpy: nothing
+  else could change the number meanwhile.
+* `f, x, y = heappop(queue)` gives ints that can be indexes if the list never leaves the
+  function and gets only tuples of ints written out there.
 
 `python tooling/bench.py` compares the speed with CPython and with code typed by
 hand.

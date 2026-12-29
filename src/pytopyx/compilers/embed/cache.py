@@ -55,6 +55,7 @@ _TRANSLATE_IMPL = (
     "boxing.py",
     "cythonsafe.py",
     "generator.py",
+    "string_obfuscation/xor.py",
     "optimize.py",
     "models.py",
     "backends.py",

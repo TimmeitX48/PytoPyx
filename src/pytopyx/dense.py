@@ -13,10 +13,9 @@ what is known on entry: int arguments and the dimensions of array arguments.
 from __future__ import annotations
 
 import ast
-import copy
 from typing import Dict, FrozenSet, Iterable, List, Optional, Set, Tuple
 
-from .prover import _CTYPE, SMALL, FunctionFacts, _Rename, const_int
+from .prover import _CTYPE, SMALL, FunctionFacts, _Rename, const_int, copy_tree
 
 #: name of the C module that holds the compiler directives.
 CYTHON = "_ptp_cython"
@@ -424,7 +423,7 @@ def make_twin(fast, conditions: Set[Poly], unique) -> None:
         n: unique("__d".join(n.rsplit("__a", 1)) if "__a" in n else n + "__d")
         for n, k in facts.kinds.items() if "[" in _CTYPE[k]
     }
-    node = copy.deepcopy(fast.node)
+    node = copy_tree(fast.node)
     _Rename(names).visit(ast.Module(node.body, []))
     twin = type(fast)(node, FunctionFacts(node, facts.qual))
     new = twin.facts
