@@ -261,7 +261,7 @@ def test_exe_with_plain_assets_import(tmp_path):
     pytest.importorskip("Cython")
     from pytopyx.compilers import build_embed, find_compiler
 
-    if find_compiler() is None:
+    if sys.platform != "win32" or find_compiler() is None:
         pytest.skip("no C compiler")
     _write_frontend(tmp_path)
     main = tmp_path / "app.py"
@@ -283,7 +283,7 @@ def test_exe_reads_packed_files_as_usual(tmp_path):
     pytest.importorskip("Cython")
     from pytopyx.compilers import build_embed, find_compiler
 
-    if find_compiler() is None:
+    if sys.platform != "win32" or find_compiler() is None:
         pytest.skip("no C compiler")
     _write_frontend(tmp_path)
     (tmp_path / "app.py").write_text(
@@ -321,7 +321,7 @@ def test_nothing_to_pack_ships_no_reader(tmp_path):
     pytest.importorskip("Cython")
     from pytopyx.compilers import build_embed, find_compiler
 
-    if find_compiler() is None:
+    if sys.platform != "win32" or find_compiler() is None:
         pytest.skip("need a C compiler")
     (tmp_path / "app.py").write_text("print('ok')\n", encoding="utf-8")
     exe = build_embed([tmp_path / "app.py"], tmp_path / "dist", pack_assets=True,

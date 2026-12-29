@@ -107,6 +107,9 @@ def _stage_tools(out: Path) -> None:
 def _stage_docs(out: Path) -> None:
     for name in ("LICENSE", "README.md", "README_ru.md"):
         _copy(_REPO / name, out / name)
+    for doc in sorted((_REPO / "docs").glob("*.md")):
+        if doc.name != "pypi.md":
+            _copy(doc, out / "docs" / doc.name)
     licenses = out / "licenses"
     _copy(Path(sys.base_prefix) / "LICENSE.txt", licenses / "Python.txt")
     _copy(_TOOLING / "inno" / "license.txt", licenses / "Inno Setup.txt")

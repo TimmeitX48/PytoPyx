@@ -19,6 +19,7 @@ SUFFIX = ".exe" if sys.platform == "win32" else ""
 def embed(tmp_path, monkeypatch):
     """``build_embed`` with the external tools replaced by stubs."""
     monkeypatch.setenv("PYTOPYX_CCACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setattr(build, "_check_platform", lambda: None)
     monkeypatch.setattr(build, "_cython_version", lambda: (3, 1, 0))
     monkeypatch.setattr(build, "_cythonize_cached", lambda pyx, c, *a, **k: c.write_text(""))
     monkeypatch.setattr(build, "_cython_embed_cached", lambda **k: k["output_c"].write_text(""))
@@ -102,3 +103,63 @@ def test_lost_record_only_keeps_more_files(embed, tmp_path):
     shutil.rmtree(tmp_path / "cache")
     embed("two")
     assert old.is_file()
+
+
+def test_options_are_the_parameters_of_build_embed():
+    import dataclasses
+    import inspect
+
+    fields = [f.name for f in dataclasses.fields(build._Options)]
+    assert fields == list(inspect.signature(build.build_embed).parameters)
+
+
+def test_stages_report_progress_and_write_the_log(embed, tmp_path):
+    web = tmp_path / "web"
+    web.mkdir()
+    (web / "index.html").write_text("hi", encoding="utf-8")
+    (web / "helper.py").write_text("X = 1\n", encoding="utf-8")
+    events = []
+    log = tmp_path / "logs" / "build.log"
+    embed(data=[web], log=log, progress=events.append, jobs=1)
+    phases = list(dict.fromkeys(e["phase"] for e in events))
+    assert phases == ["graph", "translate", "cythonize", "compile", "link", "data", "done"]
+    first = next(e for e in events if e["phase"] == "translate")
+    assert first["modules"] == ["app", "web.helper"]
+    assert str(tmp_path / "app.py") in first["inputs"]
+    # The code is in the program, only the other files are copied.
+    assert [p.name for p in (embed.out / "web").iterdir()] == ["index.html"]
+    lines = log.read_text(encoding="utf-8").splitlines()
+    assert lines[0].startswith("bundled data: ") and "timings:" in lines[-1]
+
+
+def test_packed_assets_replace_the_copies(embed, tmp_path, monkeypatch):
+    web = tmp_path / "web"
+    web.mkdir()
+    (web / "index.html").write_text("hi", encoding="utf-8")
+    tool = tmp_path / "tool.dll"
+    tool.write_bytes(b"MZ")
+
+    def pack(work, src, pak, *rest):
+        pak.parent.mkdir(parents=True)
+        pak.write_bytes(b"pak")
+
+    monkeypatch.setattr(build, "_pack_data_dir", pack)
+    monkeypatch.setattr(build, "_set_hidden_attributes", lambda folder: None)
+    tools = dict(vpk=tool, assets_dll=tool, vpk_dll=tool)
+    embed(data=[web])
+    assert (embed.out / "web").is_dir()
+    embed(data=[web], pack_assets=True, **tools)
+    assert not (embed.out / "web").exists()
+    packed = sorted(p.relative_to(embed.out).as_posix()
+                    for p in embed.out.rglob("*") if p.is_file())
+    assert packed == ["_resources/vpk/assetsrv.dll", "_resources/vpk/unvpk.dll",
+                      "_resources/web/web.pak", f"app{SUFFIX}"]
+    with pytest.raises(CompilerError, match="appears twice"):
+        embed(data=[web, web], pack_assets=True, **tools)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="embed works on Windows")
+def test_embed_is_refused_outside_windows(tmp_path):
+    (tmp_path / "app.py").write_text("print(1)\n", encoding="utf-8")
+    with pytest.raises(CompilerError, match="works on Windows only"):
+        build.build_embed([tmp_path / "app.py"], tmp_path / "dist")

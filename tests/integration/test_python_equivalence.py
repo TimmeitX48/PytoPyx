@@ -16,7 +16,7 @@ import pytest
 
 pytest.importorskip("cython")
 
-from pytopyx.compilers import build_pyd, find_compiler  # noqa: E402
+from pytopyx.compilers import MODULE_SUFFIX, build_pyd, find_compiler  # noqa: E402
 
 if find_compiler() is None:
     pytest.skip("no C compiler", allow_module_level=True)
@@ -268,7 +268,7 @@ def modules(request, tmp_path_factory):
 
 def test_same_results(modules):
     python, compiled = modules
-    assert compiled.__file__.endswith(".pyd")
+    assert compiled.__file__.endswith(MODULE_SUFFIX)
     differences = []
     for name, *args in CALLS:
         want, got = outcome(python, name, args), outcome(compiled, name, args)

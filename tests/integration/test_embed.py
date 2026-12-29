@@ -24,7 +24,7 @@ from pytopyx.compilers import (
 )
 from pytopyx.compilers.embed_build import _pe_subsystem
 
-_has_compiler = find_compiler() is not None
+_has_compiler = sys.platform == "win32" and find_compiler() is not None
 _has_cython = get_cython_version() is not None
 _cython3 = _has_cython and get_cython_version() >= (3, 0, 0)
 
