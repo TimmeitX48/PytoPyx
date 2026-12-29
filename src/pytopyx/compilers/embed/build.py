@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import shutil
@@ -7,6 +8,7 @@ import stat
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, List, Optional, Sequence
 
@@ -212,6 +214,44 @@ def _prune_empty(folder: Path) -> None:
         pass
 
 
+@dataclass(frozen=True)
+class _Options:
+    """The parameters of :func:`build_embed`, which documents them."""
+
+    sources: List[Path]
+    out_dir: Path
+    compiler: Optional[Compiler]
+    main_module: Optional[str]
+    mode: str
+    auto: bool
+    data: Sequence[str | Path]
+    exe_name: Optional[str]
+    windowed: bool
+    skip_libs: Sequence[str]
+    pack_assets: bool
+    assets_mode: str
+    vpk_key: Optional[str]
+    vpk: Optional[str | Path]
+    vpk_level: int
+    assets_dll: Optional[str | Path]
+    vpk_dll: Optional[str | Path]
+    strip_assets: bool
+    vpk_no_hidden: bool
+    log: Optional[str | Path]
+    dump_imports: Optional[str | Path]
+    jobs: Optional[int]
+    cache: bool
+    progress: Optional[Callable[[dict], None]]
+    lib_sources: Sequence[str | Path]
+    autodownload: bool
+    project_roots: Sequence[str | Path]
+    setup_iss: Optional[str | Path]
+    standalone: bool
+    full_python: bool
+    add_libs: Sequence[str]
+    obfuscate: bool
+
+
 def build_embed(
     sources: "List[str | Path]",
     out_dir: "str | Path" = "dist",
@@ -362,15 +402,42 @@ def build_embed(
         Path to the produced executable (or, in ``"setup"`` mode, the
         directory that holds it).
     """
+    options = _Options(
+        sources=[Path(p) for p in sources],
+        out_dir=Path(out_dir),
+        compiler=compiler,
+        main_module=main_module,
+        mode=mode,
+        auto=auto,
+        data=data,
+        exe_name=exe_name,
+        windowed=windowed,
+        skip_libs=skip_libs,
+        pack_assets=pack_assets,
+        assets_mode=assets_mode,
+        vpk_key=vpk_key,
+        vpk=vpk,
+        vpk_level=vpk_level,
+        assets_dll=assets_dll,
+        vpk_dll=vpk_dll,
+        strip_assets=strip_assets,
+        vpk_no_hidden=vpk_no_hidden,
+        log=log,
+        dump_imports=dump_imports,
+        jobs=jobs,
+        cache=cache,
+        progress=progress,
+        lib_sources=lib_sources,
+        autodownload=autodownload,
+        project_roots=project_roots,
+        setup_iss=setup_iss,
+        standalone=standalone,
+        full_python=full_python,
+        add_libs=add_libs,
+        obfuscate=obfuscate,
+    )
     with _work_dir("pytopyx_embed_") as work:
-        return _build_embed(
-            sources, out_dir, compiler, main_module, mode, auto, data, exe_name,
-            windowed, skip_libs, pack_assets, assets_mode, vpk_key, vpk,
-            vpk_level, assets_dll, vpk_dll, strip_assets, vpk_no_hidden, log,
-            dump_imports, work, jobs, cache, progress, lib_sources,
-            autodownload, project_roots, setup_iss, standalone, full_python,
-            add_libs, obfuscate,
-        )
+        return _build_embed(options, work)
 
 
 def _stdlib_dir(sys_dirs: "Sequence[Path]") -> "Optional[Path]":
@@ -392,718 +459,778 @@ def _insert_after_header(pyx: str, line: str) -> str:
     return "\n".join(lines)
 
 
-def _build_embed(
-    sources: "List[str | Path]",
-    out_dir: "str | Path",
-    compiler: "Optional[Compiler]",
-    main_module: "Optional[str]",
-    mode: str,
-    auto: bool,
-    data: "Sequence[str | Path]",
-    exe_name: "Optional[str]",
-    windowed: bool,
-    skip_libs: "Sequence[str]",
-    pack_assets: bool,
-    assets_mode: str,
-    vpk_key: "Optional[str]",
-    vpk: "Optional[str | Path]",
-    vpk_level: int,
-    assets_dll: "Optional[str | Path]",
-    vpk_dll: "Optional[str | Path]",
-    strip_assets: bool,
-    vpk_no_hidden: bool,
-    log: "Optional[str | Path]",
-    dump_imports: "Optional[str | Path]",
-    work: Path,
-    jobs: "Optional[int]" = None,
-    cache: bool = True,
-    progress: "Optional[Callable[[dict], None]]" = None,
-    lib_sources: "Sequence[str | Path]" = (),
-    autodownload: bool = False,
-    project_roots: "Sequence[str | Path]" = (),
-    setup_iss: "Optional[str | Path]" = None,
-    standalone: bool = True,
-    full_python: bool = False,
-    add_libs: "Sequence[str]" = (),
-    obfuscate: bool = False,
-) -> Path:
-    """Shared implementation of :func:`build_embed` given a prepared *work*
-    directory that the caller owns (and cleans up)."""
+_BOOTSTRAP = "_pytopyx_bootstrap"
 
-    _timings: "list[tuple[str, float]]" = []
-    _open_phase: "list[Optional[str], float]" = [None, 0.0]
 
-    def _phase(phase: "str", i: "Optional[int]" = None, n: "Optional[int]" = None, **details) -> None:
-        prev, start = _open_phase
-        # Progress inside a phase repeats its name.
-        if phase != prev:
-            now = time.monotonic()
-            if prev is not None:
-                _timings.append((prev, now - start))
-            _open_phase[:] = phase, now
-        if progress is not None:
-            progress({"phase": phase, "i": i, "n": n, **details})
-
-    sources = [Path(s) for s in sources]
-    out_dir = Path(out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    log_path = Path(log) if log is not None else None
-
-    if mode not in ("dir", "setup"):
+def _check_platform() -> None:
+    if sys.platform != "win32":
         raise CompilerError(
-            f"unsupported mode {mode!r}; use 'dir' or 'setup'"
+            "embed makes Windows programs and works on Windows only; "
+            "'build' compiles a module for this system"
         )
 
-    if assets_mode not in ("serve", "extract", "none"):
-        raise CompilerError(
-            f"unsupported assets-mode {assets_mode!r}; use 'serve', 'extract' or 'none'"
-        )
-    if assets_mode == "none":
-        pack_assets = False
 
-    for src in sources:
+def _check_options(options: _Options) -> None:
+    if options.mode not in ("dir", "setup"):
+        raise CompilerError(
+            f"unsupported mode {options.mode!r}; use 'dir' or 'setup'"
+        )
+    if options.assets_mode not in ("serve", "extract", "none"):
+        raise CompilerError(
+            f"unsupported assets-mode {options.assets_mode!r}; "
+            "use 'serve', 'extract' or 'none'"
+        )
+    for src in options.sources:
         if not src.is_file():
             raise CompilerError(f"source file not found: {src}")
-
-    for d in data:
+    for d in options.data:
         if not Path(d).exists():
             raise CompilerError(f"data path not found: {Path(d)}")
 
-    # Code goes into the exe, only the rest is copied.
-    code_files = [path for d in data for path in _data_modules(Path(d))]
-    listed_code = [*sources, *(p for p in map(Path, data) if p in code_files)]
-    data = [d for d in data if not _only_code(Path(d))]
-    if pack_assets and not data:
-        pack_assets = False
-        # Reader DLLs of an earlier build that did pack something.
-        shutil.rmtree(out_dir / "_resources" / "vpk", ignore_errors=True)
 
-    compiler = compiler or find_compiler()
-    if compiler is None:
-        raise CompilerError(NO_COMPILER_MESSAGE)
-
-    if main_module is None:
-        main_module = module_stem(sources[0])
-
-    # --- Resolve method ---
-    # Embedding only supports Cython's --embed-modules (>= 3.0).  The old
-    # cython_freeze fallback has been removed.
-    cython_ver = _cython_version()
-    if cython_ver is None or cython_ver < (3, 0, 0):
+def _supported_cython() -> "tuple[int, ...]":
+    """Embedding needs ``--embed-modules``, which Cython has since 3.0."""
+    version = _cython_version()
+    if version is None or version < (3, 0, 0):
         raise CompilerError(
             "embed requires Cython >= 3.0 (for --embed-modules); "
-            f"detected {cython_ver or 'none'}"
+            f"detected {version or 'none'}"
         )
+    return version
 
-    # --- Auto-collect modules & libraries ---
-    # module name -> source file for every project module we embed.
-    embed_files: "dict[str, Path]" = {}
-    extra_modules: "set[str]" = set()
-    lib_plan: "list[tuple[Path, Path]]" = []  # (dest rel, source .py)
-    data_dirs: "list[Path]" = []  # top-level package dirs to copy data from
-    ext_libs: "list[tuple[str, Path]]" = []  # (name, binary path)
-    log_entries: "list[str]" = []
-    sys_dirs: "list[Path]" = []
-    unused_modules: "Sequence[str]" = ()
-    packages: "list[tuple[Path, str]]" = []  # (dist-info, its entry points)
 
-    _phase("graph")
-    scan_sources = list(sources)
-    if pack_assets and assets_mode in ("serve", "extract"):
-        scan_sources.append(_assets_stub())
-    if auto:
-        _probe = DependencyGraph()
-        sys_dirs = _probe._sys_dirs or _probe._default_sys_dirs()
-        if lib_sources:
-            sys_dirs = [*[Path(p) for p in lib_sources], *sys_dirs]
-        code_key = "".join(f"\0{p}" for p in code_files)
-        code_key += "\0include" + "\0".join(add_libs) + installed_signature(sys_dirs)
-        libs_live = libsdl.manifest_digest() + code_key
+class _Phases:
+    """Reports the progress of a build and measures its phases."""
+
+    def __init__(self, report: "Optional[Callable[[dict], None]]"):
+        self.report = report
+        self.timings: "list[tuple[str, float]]" = []
+        self.current: "Optional[str]" = None
+        self.started = 0.0
+
+    def __call__(self, phase: str, i: "Optional[int]" = None,
+                 n: "Optional[int]" = None, **details) -> None:
+        # Progress inside a phase repeats its name.
+        if phase != self.current:
+            now = time.monotonic()
+            if self.current is not None:
+                self.timings.append((self.current, now - self.started))
+            self.current, self.started = phase, now
+        if self.report is not None:
+            self.report({"phase": phase, "i": i, "n": n, **details})
+
+    def summary(self) -> str:
+        total = sum(sec for _, sec in self.timings)
+        return "PytoPyx embed: timings: " + " ".join(
+            f"{name}={sec:.2f}s" for name, sec in self.timings
+        ) + f" total={total:.2f}s"
+
+
+def _build_embed(options: _Options, work: Path) -> Path:
+    """Shared implementation of :func:`build_embed` given a prepared *work*
+    directory that the caller owns (and cleans up)."""
+    options.out_dir.mkdir(parents=True, exist_ok=True)
+    _check_options(options)
+    _check_platform()
+    build = _Build(options, work)
+    build.collect()
+    build.select_main()
+    build.prepare()
+    build.translate()
+    build.cythonize()
+    build.link(build.compile())
+    build.ship_runtime()
+    build.ship_libraries()
+    build.ship_data()
+    build.prune()
+    if options.mode == "setup":
+        build.make_installer()
+    _replace_programs(build.out_dir, build.programs)
+    build.finish()
+    return build.programs[0]
+
+
+class _Build:
+    """One run of :func:`build_embed`: its stages, in the order of
+    :func:`_build_embed`, and what they hand to each other."""
+
+    def __init__(self, options: _Options, work: Path):
+        self.options = options
+        self.work = work
+        self.out_dir = options.out_dir
+        self.log_path = Path(options.log) if options.log is not None else None
+        self.log: "list[str]" = []
+        self.phase = _Phases(options.progress)
+
+        # Code goes into the exe, only the rest is copied.
+        self.code_files = [p for d in options.data for p in _data_modules(Path(d))]
+        self.listed_code = [
+            *options.sources, *(p for p in map(Path, options.data) if p in self.code_files)
+        ]
+        self.data = [Path(d) for d in options.data if not _only_code(Path(d))]
+        self.pack_assets = options.pack_assets and options.assets_mode != "none"
+        if self.pack_assets and not self.data:
+            self.pack_assets = False
+            # Reader DLLs of an earlier build that did pack something.
+            shutil.rmtree(self.out_dir / "_resources" / "vpk", ignore_errors=True)
+
+        compiler = options.compiler or find_compiler()
+        if compiler is None:
+            raise CompilerError(NO_COMPILER_MESSAGE)
+        self.compiler = compiler
+        self.cython = _supported_cython()
+        self.python = PythonEnv.detect()
+
+        # collect()
+        self.embed_files: "dict[str, Path]" = {}  # module name -> source file
+        self.extra_modules: "set[str]" = set()  # embedded, but not imported
+        self.lib_plan: "list[tuple[Path, Path]]" = []  # (dest rel, source .py)
+        self.data_dirs: "list[Path]" = []  # top-level package dirs to copy data from
+        self.ext_libs: "list[tuple[str, Path]]" = []  # (name, binary path)
+        self.packages: "list[tuple[Path, str]]" = []  # (dist-info, its entry points)
+        self.sys_dirs: "list[Path]" = []
+        self.unused_modules: "Sequence[str]" = ()
+
+        # select_main() and prepare()
+        self.main_module = ""
+        self.own_modules: "list[str]" = []
+        self.inputs: "list[str | Path]" = []
+        self.obfuscated: "dict[str, str]" = {}  # module name -> its new source
+        self.embedded_packages: "list[str]" = []
+        self.need_bootstrap = False
+        self.vpk_key = options.vpk_key
+        self.vpk_tool: "Optional[Path]" = None
+        self.serve_dll: "Optional[Path]" = None
+        self.unvpk_dll: "Optional[Path]" = None
+
+        # translate() and cythonize()
+        self.flat_names: "dict[str, str]" = {}
+        self.pyx_files: "dict[str, Path]" = {}
+        self.c_files: "dict[str, Path]" = {}
+        self.main_c = work  # the C file with main()
+
+        # Names in out_dir an installer has to include besides the exe.
+        self.shipped: "list[str]" = []
+        self.programs: "list[Path]" = []
+        self.has_libs = False
+
+    def note(self, text: str) -> None:
+        self.log.append(text)
+        print(f"PytoPyx embed: {text}")
+
+    # ------------------------------------------------------------------
+    # Dependencies
+    # ------------------------------------------------------------------
+    def collect(self) -> None:
+        """Find the modules to embed and the libraries to ship."""
+        self.phase("graph")
+        if self.options.auto:
+            self._use_graph(self._dependency_info())
+        # In manual mode, only the explicitly listed sources are embedded.
+        if not self.embed_files:
+            self._embed_listed_sources()
+
+    def _dependency_info(self) -> dict:
+        """The dependency graph as plain data.
+
+        A prior auto-collection is reused when nothing it depends on changed
+        (same entry points / roots / search dirs, every referenced source
+        byte-identical, implementation sources untouched).  Not when a fresh
+        import manifest is requested, so the dump always reflects the actual
+        graph."""
+        options = self.options
+        scan_sources = list(options.sources)
+        if self.pack_assets:
+            scan_sources.append(_assets_stub())
+        probe = DependencyGraph()
+        self.sys_dirs = [
+            *map(Path, options.lib_sources),
+            *(probe._sys_dirs or probe._default_sys_dirs()),
+        ]
+        code_key = "".join(f"\0{p}" for p in self.code_files)
+        code_key += "\0include" + "\0".join(options.add_libs)
+        code_key += installed_signature(self.sys_dirs)
         libs_dir = libsdl.installed_dir()
         if libs_dir is not None:
-            sys_dirs = [libs_dir, *sys_dirs]
-        project_dirs = (
-            [Path(p) for p in project_roots]
-            if project_roots
-            else None
-        )
+            self.sys_dirs = [libs_dir, *self.sys_dirs]
+        project_dirs = [Path(p) for p in options.project_roots] or None
 
-        # Reuse a prior auto-collection when nothing it depends on changed
-        # (same entry points / roots / search dirs, every referenced source
-        # byte-identical, implementation sources untouched).  Disabled when a
-        # fresh import manifest is requested, so the dump always reflects the
-        # actual graph.
-        graph_info = None
-        if cache and dump_imports is None:
-            graph_info = graph_cached(
-                scan_sources, project_dirs, sys_dirs, skip_libs, extra=libs_live
+        if options.cache and options.dump_imports is None:
+            info = graph_cached(
+                scan_sources, project_dirs, self.sys_dirs, options.skip_libs,
+                extra=libsdl.manifest_digest() + code_key,
             )
+            if info is not None:
+                self.log.append(
+                    f"reusing cached dependency graph ({len(info['embed'])} module(s))"
+                )
+                return info
 
-        if graph_info is None:
-            # With autodownload, fetch whatever is missing (through the shared
-            # libs directory) and collect again until nothing new is missing.
-            graph = None
-            requested: "set[str]" = set()
-            while True:
-                graph = DependencyGraph(project_dirs, sys_dirs).collect(
-                    scan_sources,
-                    skip_libs=skip_libs,
-                    extra=code_files,
-                    add_libs=add_libs,
-                )
-                missing = {
-                    e.requirement or libsdl.import_to_dist(e.name) for e in graph.errors
-                } - requested
-                if not autodownload or not missing:
-                    break
-                requested |= missing
-                try:
-                    installed_now = libsdl.fetch(sorted(missing), verbose=False)
-                except libsdl.LibsError as exc:
-                    installed_now = []
-                    print(f"PytoPyx libs: auto-fetch skipped: {exc}")
-                if not installed_now:
-                    break
-                fresh = libsdl.installed_dir()
-                if fresh is None:
-                    break
-                if fresh not in sys_dirs:
-                    sys_dirs = [fresh, *sys_dirs]
-                libs_live = libsdl.manifest_digest() + code_key
-            if dump_imports is not None:
-                _write_imports_manifest(dump_imports, graph)
-            if graph.errors:
-                lines = ["PytoPyx embed: unable to auto-resolve these imports:\n"]
-                for e in graph.errors:
-                    imp = f"  (imported by {e.importer})" if e.importer else ""
-                    lines.append(f"  - {e.name}: {e.reason}{imp}")
-                if log_path is not None:
-                    log_path.parent.mkdir(parents=True, exist_ok=True)
-                    log_path.write_text("\n".join(lines), encoding="utf-8")
-                    raise CompilerError(
-                        "auto-collection found unresolvable imports (see "
-                        f"{log_path.name}): "
-                        + ", ".join(sorted({e.name for e in graph.errors}))
-                        + _skip_libs_hint(graph.errors)
-                    )
-                raise CompilerError(
-                    "auto-collection found unresolvable imports: "
-                    + ", ".join(sorted({e.name for e in graph.errors}))
-                    + _skip_libs_hint(graph.errors)
-                )
-            graph_info = graph_to_info(graph, _stdlib_dir(sys_dirs))
-            if cache:
-                graph_store(
-                    scan_sources, project_dirs, sys_dirs, skip_libs, graph_info,
-                    extra=libs_live,
-                )
-        else:
-            log_entries.append(
-                f"reusing cached dependency graph "
-                f"({len(graph_info['embed'])} module(s))"
+        graph = self._collect_graph(scan_sources, project_dirs)
+        if options.dump_imports is not None:
+            _write_imports_manifest(options.dump_imports, graph)
+        if graph.errors:
+            self._report_unresolved(graph.errors)
+        info = graph_to_info(graph, _stdlib_dir(self.sys_dirs))
+        if options.cache:
+            graph_store(
+                scan_sources, project_dirs, self.sys_dirs, options.skip_libs, info,
+                extra=libsdl.manifest_digest() + code_key,
             )
+        return info
 
-        embed_files.update(graph_info["embed"])
-        extra_modules.update(graph_info["extra"])
-        lib_plan.extend(graph_info["lib_plan"])
-        data_dirs.extend(graph_info["data_dirs"])
-        ext_libs.extend(graph_info["ext_libs"])
-        packages.extend(graph_info["packages"])
-        log_entries.extend(graph_info["log_lines"])
-        for note in graph_info["notes"]:
-            log_entries.append(note)
-            print(f"PytoPyx embed: {note}")
-        if standalone and not full_python and sys.platform == "win32":
-            unused_ext, unused_modules = graph_info["unused"]
-            stdlib = _stdlib_dir(sys_dirs)
-            ext_libs = [e for e in ext_libs if e[0] not in unused_ext]
-            lib_plan = [
-                (rel, src) for rel, src in lib_plan
-                if stdlib is None or rel.parts[0].split(".")[0] not in unused_modules
-                or not src.is_relative_to(stdlib)
-            ]
-            if unused_ext or unused_modules:
-                text = ("left out, not used by the program: "
-                        + ", ".join([*unused_ext, *unused_modules]))
-                log_entries.append(text)
-                print(f"PytoPyx embed: {text}")
+    def _collect_graph(self, scan_sources, project_dirs) -> DependencyGraph:
+        """With autodownload, fetch whatever is missing (through the shared
+        libs directory) and collect again until nothing new is missing."""
+        requested: "set[str]" = set()
+        while True:
+            graph = DependencyGraph(project_dirs, self.sys_dirs).collect(
+                scan_sources,
+                skip_libs=self.options.skip_libs,
+                extra=self.code_files,
+                add_libs=self.options.add_libs,
+            )
+            missing = {
+                e.requirement or libsdl.import_to_dist(e.name) for e in graph.errors
+            } - requested
+            if not self.options.autodownload or not missing:
+                return graph
+            requested |= missing
+            try:
+                installed_now = libsdl.fetch(sorted(missing), verbose=False)
+            except libsdl.LibsError as exc:
+                installed_now = []
+                print(f"PytoPyx libs: auto-fetch skipped: {exc}")
+            fresh = libsdl.installed_dir() if installed_now else None
+            if fresh is None:
+                return graph
+            if fresh not in self.sys_dirs:
+                self.sys_dirs = [fresh, *self.sys_dirs]
 
-    # In manual mode, only the explicitly listed sources are embedded.
-    if not embed_files:
-        roots = [Path(p) for p in project_roots] or [sources[0].parent]
-        embed_files = {module_stem(sources[0]): sources[0]}
-        for path in sources[1:]:
-            embed_files.setdefault(module_name(path, roots), path)
-        for path in code_files:
-            name = module_name(path, roots)
-            if name not in embed_files and parse_file(path)[1] is not None:
-                embed_files[name] = path
-                extra_modules.add(name)
-
-    resolved_main = _resolve_main_module(main_module, sources, embed_files)
-    if resolved_main not in embed_files:
+    def _report_unresolved(self, errors) -> None:
+        where = ""
+        if self.log_path is not None:
+            lines = ["PytoPyx embed: unable to auto-resolve these imports:\n"]
+            for e in errors:
+                imp = f"  (imported by {e.importer})" if e.importer else ""
+                lines.append(f"  - {e.name}: {e.reason}{imp}")
+            self.log_path.parent.mkdir(parents=True, exist_ok=True)
+            self.log_path.write_text("\n".join(lines), encoding="utf-8")
+            where = f" (see {self.log_path.name})"
         raise CompilerError(
-            f"main module {main_module!r} not found in local modules "
-            f"(available: {sorted(embed_files)}); --main accepts a module "
-            "name or the path to a project .py file"
+            f"auto-collection found unresolvable imports{where}: "
+            + ", ".join(sorted({e.name for e in errors}))
+            + _skip_libs_hint(errors)
         )
-    main_module = resolved_main
-    own_modules = sorted(set(embed_files) - {"_pytopyx_assets"})
-    print(f"PytoPyx embed: modules in the exe ({len(own_modules)}): "
-          + ", ".join(own_modules))
-    embedded = {Path(p).resolve() for p in embed_files.values()}
-    for path in code_files:
-        if path.resolve() not in embedded:
-            print(f"PytoPyx embed: warning: not embedded, not valid Python or "
-                  f"its name is taken: {path}")
 
-    # Report real inputs before adding temporary generated modules.
-    inputs = [*embed_files.values(), *code_files, *data_dirs, compiler.cc]
-    inputs.extend(path for _, path in lib_plan)
-    inputs.extend(path for _, path in ext_libs)
-    transformed = {}
-    if obfuscate:
+    def _use_graph(self, info: dict) -> None:
+        self.embed_files.update(info["embed"])
+        self.extra_modules.update(info["extra"])
+        self.lib_plan.extend(info["lib_plan"])
+        self.data_dirs.extend(info["data_dirs"])
+        self.ext_libs.extend(info["ext_libs"])
+        self.packages.extend(info["packages"])
+        self.log.extend(info["log_lines"])
+        for note in info["notes"]:
+            self.note(note)
+        options = self.options
+        if options.standalone and not options.full_python and sys.platform == "win32":
+            self._leave_out_unused(*info["unused"])
+
+    def _leave_out_unused(self, extensions, modules) -> None:
+        """Drop the parts of the standard library the program does not use."""
+        self.unused_modules = modules
+        stdlib = _stdlib_dir(self.sys_dirs)
+        self.ext_libs = [e for e in self.ext_libs if e[0] not in extensions]
+        self.lib_plan = [
+            (rel, src) for rel, src in self.lib_plan
+            if stdlib is None or rel.parts[0].split(".")[0] not in modules
+            or not src.is_relative_to(stdlib)
+        ]
+        if extensions or modules:
+            self.note("left out, not used by the program: "
+                      + ", ".join([*extensions, *modules]))
+
+    def _embed_listed_sources(self) -> None:
+        sources = self.options.sources
+        roots = [Path(p) for p in self.options.project_roots] or [sources[0].parent]
+        self.embed_files = {module_stem(sources[0]): sources[0]}
+        for path in sources[1:]:
+            self.embed_files.setdefault(module_name(path, roots), path)
+        for path in self.code_files:
+            name = module_name(path, roots)
+            if name not in self.embed_files and parse_file(path)[1] is not None:
+                self.embed_files[name] = path
+                self.extra_modules.add(name)
+
+    def select_main(self) -> None:
+        """Find the entry module and report what goes into the exe."""
+        wanted = self.options.main_module
+        if wanted is None:
+            wanted = module_stem(self.options.sources[0])
+        self.main_module = _resolve_main_module(
+            wanted, self.options.sources, self.embed_files)
+        if self.main_module not in self.embed_files:
+            raise CompilerError(
+                f"main module {wanted!r} not found in local modules "
+                f"(available: {sorted(self.embed_files)}); --main accepts a module "
+                "name or the path to a project .py file"
+            )
+        self.own_modules = sorted(set(self.embed_files) - {"_pytopyx_assets"})
+        print(f"PytoPyx embed: modules in the exe ({len(self.own_modules)}): "
+              + ", ".join(self.own_modules))
+        embedded = {Path(p).resolve() for p in self.embed_files.values()}
+        for path in self.code_files:
+            if path.resolve() not in embedded:
+                print(f"PytoPyx embed: warning: not embedded, not valid Python or "
+                      f"its name is taken: {path}")
+
+    # ------------------------------------------------------------------
+    # Translation
+    # ------------------------------------------------------------------
+    def prepare(self) -> None:
+        """Obfuscate the sources and add the modules PytoPyx generates."""
+        # Report real inputs before adding temporary generated modules.
+        self.inputs = [
+            *self.embed_files.values(), *self.code_files, *self.data_dirs,
+            self.compiler.cc,
+            *(path for _, path in self.lib_plan),
+            *(path for _, path in self.ext_libs),
+        ]
+        if self.options.obfuscate:
+            self._obfuscate()
+        _fill_packages(self.embed_files, self.work)
+        self.embedded_packages = sorted(
+            {
+                prefix
+                for name in self.embed_files
+                for i in range(1, len(name.split(".")))
+                if (prefix := ".".join(name.split(".")[:i])) in self.embed_files
+            }
+        )
+        # Bootstrap is needed when we must teach the interpreter where to find
+        # the shipped pure-Python/extension libraries at startup, or when dotted
+        # embedded modules need their parent packages turned into real packages
+        # (__path__) so submodule imports resolve through the meta path.
+        self.need_bootstrap = bool(
+            self.lib_plan or self.ext_libs or self.embedded_packages
+            or self.pack_assets or self.options.windowed
+            or any(b"__file__" in Path(src).read_bytes()
+                   for src in self.embed_files.values())
+        )
+        if self.pack_assets:
+            self._add_assets_module()
+
+    def _obfuscate(self) -> None:
         from ...obfuscation import build_sources
         try:
-            transformed = build_sources({name: embed_files[name] for name in own_modules})
+            self.obfuscated = build_sources(
+                {name: self.embed_files[name] for name in self.own_modules})
         except (ValueError, SyntaxError, OSError) as exc:
             raise CompilerError(f"Obfuscation failed: {exc}") from exc
-        print(f"PytoPyx embed: obfuscated {len(transformed)} project modules")
-    _fill_packages(embed_files, work)
+        print(f"PytoPyx embed: obfuscated {len(self.obfuscated)} project modules")
 
-    # Bootstrap is needed when we must teach the interpreter where to find
-    # the shipped pure-Python/extension libraries at startup, or when dotted
-    # embedded modules need their parent packages turned into real packages
-    # (__path__) so submodule imports resolve through the meta path.
-    embedded_packages = sorted(
-        {
-            prefix
-            for name in embed_files
-            for i in range(1, len(name.split(".")))
-            if (prefix := ".".join(name.split(".")[:i])) in embed_files
-        }
-    )
-    need_bootstrap = bool(
-        lib_plan or ext_libs or embedded_packages or pack_assets or windowed
-        or any(b"__file__" in Path(src).read_bytes() for src in embed_files.values())
-    )
+    def _add_assets_module(self) -> None:
+        """Generate the runtime module of packed assets.
 
-    # --- Generate the assets runtime module (packed --pack-assets builds) ---
-    # A small stdlib-only module is embedded next to the app so it can start
-    # the HTTP asset server (or extract fallback) at runtime and hand the
-    # frontend a base URL.  It is part of the graph so it is compiled natively
-    # with the key baked in as a constant.
-    asset_stems: "list[str]" = []
-    if pack_assets:
-        # Resolve the GPAK native helpers up front: the same binaries staged
-        # into _resources\vpk\ below have their SHA-256 frozen into the
-        # generated assets module (D.2), which must happen before the module
-        # is compiled into the exe.  The pack branch re-uses these paths.
-        vpk_tool = _resolve_native_tool(vpk, "PYTOPYX_VPK", "vpk.dll")
-        serve_dll = _resolve_native_tool(
-            assets_dll, "PYTOPYX_SERVE_DLL", "assetsrv.dll")
-        vpkg_dll = _resolve_native_tool(vpk_dll, "PYTOPYX_VPK_DLL", "unvpk.dll")
-        inputs.extend(p for p in (vpk_tool, serve_dll, vpkg_dll) if p)
-        asset_stems = sorted({Path(d).name for d in data if Path(d).is_dir()})
-        if not vpk_key:
-            vpk_key = _auto_generate_key()
-            log_entries.append(
+        A small stdlib-only module is embedded next to the app so it can start
+        the HTTP asset server (or extract fallback) at runtime and hand the
+        frontend a base URL.  It is compiled natively with the key baked in as
+        a constant, and with the SHA-256 of the native helpers, which
+        :meth:`ship_data` stages into ``_resources\\vpk``."""
+        options = self.options
+        self.vpk_tool = _resolve_native_tool(options.vpk, "PYTOPYX_VPK", "vpk.dll")
+        self.serve_dll = _resolve_native_tool(
+            options.assets_dll, "PYTOPYX_SERVE_DLL", "assetsrv.dll")
+        self.unvpk_dll = _resolve_native_tool(
+            options.vpk_dll, "PYTOPYX_VPK_DLL", "unvpk.dll")
+        self.inputs.extend(
+            p for p in (self.vpk_tool, self.serve_dll, self.unvpk_dll) if p)
+        if not self.vpk_key:
+            self.vpk_key = _auto_generate_key()
+            self.log.append(
                 "auto-generated GPAK v4 key (baked into the exe); pass "
                 "--vpk-key to reuse it across rebuilds"
             )
-        if assets_mode in ("serve", "extract"):
-            dll_hashes: "dict[str, str]" = {}
-            if serve_dll is not None:
-                dll_hashes["assetsrv.dll"] = _sha256_file(serve_dll)
-            if vpkg_dll is not None:
-                dll_hashes["unvpk.dll"] = _sha256_file(vpkg_dll)
-            module_py = _write_assets_module(
-                work, asset_stems, vpk_key, assets_mode, dll_hashes=dll_hashes)
-            embed_files["_pytopyx_assets"] = module_py
+        dll_hashes: "dict[str, str]" = {}
+        if self.serve_dll is not None:
+            dll_hashes["assetsrv.dll"] = _sha256_file(self.serve_dll)
+        if self.unvpk_dll is not None:
+            dll_hashes["unvpk.dll"] = _sha256_file(self.unvpk_dll)
+        self.embed_files["_pytopyx_assets"] = _write_assets_module(
+            self.work, sorted({d.name for d in self.data if d.is_dir()}),
+            self.vpk_key, options.assets_mode, dll_hashes=dll_hashes)
 
-    # --- Translate .py -> .pyx ---
-    # Flatten the dotted module name to a globally-unique identifier first
-    # (pkg.a.b vs pkg.a_b must not collide) — it drives the .pyx/.c/.o file
-    # names and the PyInit symbol, which all have to agree per module.
-    flat_map = _unique_flat_names(list(embed_files))
-    pyx_files: dict[str, Path] = {}  # module name -> .pyx path
-    all_pxds: dict = {}
+    def translate(self) -> None:
+        """Write a ``.pyx`` for every embedded module."""
+        # Flatten the dotted module name to a globally-unique identifier first
+        # (pkg.a.b vs pkg.a_b must not collide): it drives the .pyx/.c/.o file
+        # names and the PyInit symbol, which all have to agree per module.
+        self.flat_names = _unique_flat_names(list(self.embed_files))
+        all_pxds: "dict[str, str]" = {}
+        for i, (name, src) in enumerate(self.embed_files.items(), 1):
+            details = {} if i > 1 else {
+                "inputs": list(map(str, self.inputs)), "modules": self.own_modules}
+            self.phase("translate", i, len(self.embed_files), **details)
+            result, pxds = self._translate_module(name, src)
+            if name in self.embedded_packages:
+                # A parent package must already look like a package (have a
+                # __path__) while its own __init__ body runs: eager imports
+                # like ``from .scenes import ...`` are absolutized by the
+                # translator and would otherwise raise "module ... is not a
+                # package".  An empty list routes submodule lookups through the
+                # meta path where the embedded inittab modules resolve.
+                result = _insert_after_header(result, "__path__ = []")
+            pyx = self.work / f"{self.flat_names[name]}.pyx"
+            pyx.write_text(result, encoding="utf-8")
+            self.pyx_files[name] = pyx
+            all_pxds.update(pxds)
+        _write_pxd_deps(self.work, all_pxds)
 
-    for i, (name, src) in enumerate(embed_files.items(), 1):
-        if i == 1 and progress is not None:
-            _phase("translate", i, len(embed_files),
-                   inputs=list(map(str, inputs)), modules=own_modules)
-        else:
-            _phase("translate", i, len(embed_files))
-        namespace = "/".join(name.split(".")[:-1])
+    def _translate_module(self, name: str, src: Path) -> "tuple[str, dict]":
+        """The ``.pyx`` text of a module and its ``.pxd`` files, from the cache
+        when the source and the translator are unchanged."""
         # Packed assets have no real path; otherwise ``__file__`` is one.
-        vroot = ""
-        if pack_assets:
-            vroot = _ASSET_VROOT + (("/" + namespace) if namespace else "")
-        is_main = name == main_module
-        # Reuse a previously translated .pyx when the module source and the
-        # translation implementation are unchanged.
-        cached = (
-            translate_cached(src, name, vroot, is_main)
-            if cache and name not in transformed
-            else None
-        )
+        vroot = "/".join([_ASSET_VROOT, *name.split(".")[:-1]]) if self.pack_assets else ""
+        is_main = name == self.main_module
+        cache = self.options.cache and name not in self.obfuscated
+        cached = translate_cached(src, name, vroot, is_main) if cache else None
         if cached is not None:
-            result, pxds = cached
+            return cached
+        t = Translator(
+            absolutize_relative=True,
+            dirname_file_value=vroot or None,
+            uncondition_main_guard=is_main,
+            # An application must behave exactly as it does in Python.
+            trust_annotations=False,
+        )
+        if name in self.obfuscated:
+            t.translate(src, dest=None, source_text=self.obfuscated[name])
         else:
-            t = Translator(
-                absolutize_relative=True,
-                dirname_file_value=vroot or None,
-                uncondition_main_guard=is_main,
-                # An application must behave exactly as it does in Python.
-                trust_annotations=False,
-            )
-            if name in transformed:
-                t.translate(src, dest=None, source_text=transformed[name])
-            else:
-                t.translate(src, dest=None)
-            _check_reserved(t, src)
-            # Cython derives the PyInit symbol from the .pyx *file stem*, so
-            # each module gets an unambiguous flat identifier (``src.main`` ->
-            # ``src_main.pyx`` -> ``PyInit_src_main``).  The dotted *import*
-            # name is preserved via the bootstrap's PyImport_AppendInittab and
-            # the import spec, so relative imports (``from .api import ...``)
-            # resolve.
-            result = t.result_source
-            pxds = dict(t.pxd_files)
-            if cache and name not in transformed:
-                translate_store(src, name, vroot, is_main, result, pxds)
-        if name in embedded_packages:
-            # A parent package must already look like a package (have a
-            # __path__) while its own __init__ body runs: eager imports
-            # like ``from .scenes import ...`` are absolutized by the
-            # translator and would otherwise raise "module ... is not a
-            # package".  An empty list routes submodule lookups through the
-            # meta path where the embedded inittab modules resolve.
-            result = _insert_after_header(result, "__path__ = []")
-        flat = flat_map[name]
-        pyx = work / f"{flat}.pyx"
-        pyx.write_text(result, encoding="utf-8")
-        pyx_files[name] = pyx
-        all_pxds.update(pxds)
-    _write_pxd_deps(work, all_pxds)
+            t.translate(src, dest=None)
+        _check_reserved(t, src)
+        # Cython derives the PyInit symbol from the .pyx *file stem*, so
+        # each module gets an unambiguous flat identifier (``src.main`` ->
+        # ``src_main.pyx`` -> ``PyInit_src_main``).  The dotted *import*
+        # name is preserved via the bootstrap's PyImport_AppendInittab and
+        # the import spec, so relative imports (``from .api import ...``)
+        # resolve.
+        result, pxds = t.result_source, dict(t.pxd_files)
+        if cache:
+            translate_store(src, name, vroot, is_main, result, pxds)
+        return result, pxds
 
-    # --- Cythonize every module -> .c ---
-    c_files: dict[str, Path] = {}
-    module_names = list(pyx_files)
+    # ------------------------------------------------------------------
+    # Compilation
+    # ------------------------------------------------------------------
+    def _flat(self, name: str) -> str:
+        return self.flat_names.get(name, name.replace(".", "_"))
 
-    # The entry module's .c is fully regenerated below by ``cython --embed``
-    # (which adds main()/inittab registration), so skip it here to avoid the
-    # throwaway cythonize the old code then overwrote.
-    entry_module = main_module
-    if need_bootstrap:
-        entry_module = "_pytopyx_bootstrap"
-    cythonize_pairs = [
-        (name, pyx) for name, pyx in pyx_files.items() if name != entry_module
-    ]
+    def _in_parallel(self, phase: str, items: list, work_fn) -> list:
+        """Run *work_fn* over *items* and report every finished one."""
+        self.phase(phase, 0, len(items))
+        done = itertools.count(1)
 
-    def _cythonize_one(pair: "tuple[str, Path]") -> "tuple[str, Path]":
-        name, pyx = pair
-        c_file = work / (flat_map[name] + ".c")
-        _cythonize_cached(pyx, c_file, name, cython_ver, (work,), cache=cache,
-                          flat_map=flat_map)
-        return name, c_file
+        def run(item):
+            result = work_fn(item)
+            self.phase(phase, next(done), len(items))
+            return result
 
-    _phase("cythonize", 0, len(cythonize_pairs))
-    _cython_done = [0]
+        return _parallel(items, run, self.options.jobs)
 
-    def _cythonize_prog(pair: "tuple[str, Path]") -> "tuple[str, Path]":
-        res = _cythonize_one(pair)
-        _cython_done[0] += 1
-        _phase("cythonize", _cython_done[0], len(cythonize_pairs))
-        return res
+    def cythonize(self) -> None:
+        """Generate the C code of every module and of ``main()``."""
+        cache = self.options.cache
+        # ``cython --embed`` below writes the .c of the entry module, together
+        # with main() and the inittab registration.
+        entry = _BOOTSTRAP if self.need_bootstrap else self.main_module
 
-    for name, c_file in _parallel(cythonize_pairs, _cythonize_prog, jobs):
-        c_files[name] = c_file
+        def cythonize_one(name: str) -> Path:
+            c_file = self.work / (self.flat_names[name] + ".c")
+            _cythonize_cached(self.pyx_files[name], c_file, name, self.cython,
+                              (self.work,), cache=cache, flat_map=self.flat_names)
+            return c_file
 
-    if need_bootstrap:
-        bootstrap_name = "_pytopyx_bootstrap"
-        pyx_files[bootstrap_name] = _write_bootstrap_pyx(
-            work, main_module,
+        names = [name for name in self.pyx_files if name != entry]
+        c_files = self._in_parallel("cythonize", names, cythonize_one)
+        self.c_files.update(zip(names, c_files))
+
+        if self.need_bootstrap:
+            self.pyx_files = {_BOOTSTRAP: self._write_bootstrap(), **self.pyx_files}
+        main_c = self.work / (self._flat(entry) + ".c")
+        _cython_embed_cached(
+            modules=list(self.pyx_files),
+            embed_into=entry,
+            pyx_file=self.pyx_files[entry],
+            output_c=main_c,
+            cython_version=self.cython,
+            include_dirs=(self.work,),
+            cache=cache,
+            flat_map=self.flat_names,
+        )
+        self.c_files[entry] = main_c
+        self.main_c = main_c
+
+    def _write_bootstrap(self) -> Path:
+        return _write_bootstrap_pyx(
+            self.work, self.main_module,
             # Code nobody imports must not run at startup.
-            [p for p in embedded_packages if p not in extra_modules], assets_shim=pack_assets, windowed=windowed,
+            [p for p in self.embedded_packages if p not in self.extra_modules],
+            assets_shim=self.pack_assets, windowed=self.options.windowed,
             files={
                 name: name.replace(".", "/")
                 + ("/__init__.py" if Path(src).name == "__init__.py" else ".py")
-                for name, src in embed_files.items()
+                for name, src in self.embed_files.items()
             },
         )
-        module_names.insert(0, bootstrap_name)
 
-    # --- Generate embed C code (--embed-modules) ---
-    main_c = work / (flat_map.get(entry_module, entry_module.replace(".", "_")) + ".c")
-    _cython_embed_cached(
-        modules=module_names,
-        embed_into=entry_module,
-        pyx_file=pyx_files[entry_module],
-        output_c=main_c,
-        cython_version=cython_ver,
-        include_dirs=(work,),
-        cache=cache,
-        flat_map=flat_map,
-    )
-    c_files[entry_module] = main_c
+    def compile(self) -> "List[Path]":
+        """Compile the C code of every module to an object file."""
+        def compile_one(name: str) -> Path:
+            obj = self.work / (self._flat(name) + ".o")
+            _compile_c_to_obj_cached(self.compiler, self.c_files[name], obj,
+                                     self.python, (self.work,), cache=self.options.cache)
+            return obj
 
-    # --- Compile all .c -> .o ---
-    py = PythonEnv.detect()
-    obj_files: List[Path] = []
+        return self._in_parallel("compile", list(self.pyx_files), compile_one)
 
-    def _compile_one(name: str) -> Path:
-        obj = work / (flat_map.get(name, name.replace(".", "_")) + ".o")
-        _compile_c_to_obj_cached(compiler, c_files[name], obj, py, (work,), cache=cache)
-        return obj
+    def link(self, obj_files: "List[Path]") -> None:
+        self.phase("link")
+        stem = self.options.exe_name or self.main_module
+        exe_path = self.out_dir / (stem + (".exe" if sys.platform == "win32" else ""))
+        # Linked elsewhere first: a failed build keeps the previous program.
+        linked = self.work / "link" / exe_path.name
+        linked.parent.mkdir()
+        _link_embed_cached(
+            self.compiler, self.main_c, obj_files, linked, self.python,
+            windowed=self.options.windowed, cache=self.options.cache,
+        )
+        if not linked.is_file():
+            raise CompilerError(f"build finished but {exe_path} was not produced")
+        try:
+            shutil.copy2(linked, exe_path)
+        except PermissionError as exc:
+            raise CompilerError(f"cannot replace {exe_path}: close the program first") from exc
+        self.programs.append(exe_path)
 
-    _phase("compile", 0, len(module_names))
-    _compile_done = [0]
+    # ------------------------------------------------------------------
+    # Files next to the exe
+    # ------------------------------------------------------------------
+    def ship_runtime(self) -> None:
+        """Copy the Python DLL and, for a standalone program, the rest of the
+        Python runtime."""
+        py, out_dir = self.python, self.out_dir
+        if py.dll and py.dll.is_file():
+            shutil.copy2(py.dll, out_dir / py.dll.name)
+            # Extensions built for the stable ABI are linked to this one.
+            for folder in (py.dll.parent, Path(py.base)):
+                if (folder / "python3.dll").is_file():
+                    shutil.copy2(folder / "python3.dll", out_dir)
+                    self.shipped.append("python3.dll")
+                    break
+        if sys.platform == "win32":
+            self.shipped += ship_vc_runtime(out_dir, py)
+        stdlib = _stdlib_dir(self.sys_dirs)
+        standalone = self.options.standalone and self.options.auto
+        if standalone and stdlib is None:
+            print("PytoPyx embed: no standard library sources found; the exe will "
+                  "need an installed Python")
+        if standalone and stdlib is not None and sys.platform == "win32":
+            self.phase("runtime")
+            self.shipped += ship_python_runtime(
+                out_dir, py, stdlib, cache=self.options.cache, unused=self.unused_modules)
+            self.lib_plan, self.data_dirs = without_stdlib(
+                out_dir / f"{py.pyname}.zip", stdlib, self.lib_plan, self.data_dirs)
+            if any(name == "_tkinter" for name, _ in self.ext_libs) and ship_tcl(out_dir, py):
+                self.shipped.append("tcl")
+        else:
+            # A path file left by an earlier build would cut off the system Python.
+            (out_dir / f"{py.pyname}._pth").unlink(missing_ok=True)
+        if sys.platform == "win32":
+            self._ship_external_dlls()
 
-    def _compile_prog(name: str) -> Path:
-        obj = _compile_one(name)
-        _compile_done[0] += 1
-        _phase("compile", _compile_done[0], len(module_names))
-        return obj
-
-    obj_files = _parallel(module_names, _compile_prog, jobs)
-
-    # --- Link ---
-    _phase("link")
-    exe_stem = exe_name or main_module
-    exe_name_full = exe_stem + (".exe" if sys.platform == "win32" else "")
-    exe_path = out_dir / exe_name_full
-    # Linked elsewhere first: a failed build keeps the previous program.
-    linked = work / "link" / exe_path.name
-    linked.parent.mkdir()
-    _link_embed_cached(
-        compiler, main_c, obj_files, linked, py, windowed=windowed, cache=cache
-    )
-    if not linked.is_file():
-        raise CompilerError(f"build finished but {exe_path} was not produced")
-    try:
-        shutil.copy2(linked, exe_path)
-    except PermissionError as exc:
-        raise CompilerError(f"cannot replace {exe_path}: close the program first") from exc
-    programs = [exe_path]
-
-    # All project modules are embedded into the exe.  The only runtime
-    # dependency is the Python DLL (CPython on Windows is a DLL); copy it
-    # next to the exe so the output actually runs standalone.
-    # Names in out_dir an installer has to include besides the exe.
-    shipped: "list[str]" = []
-    if py.dll and py.dll.is_file():
-        shutil.copy2(py.dll, out_dir / py.dll.name)
-        # Extensions built for the stable ABI are linked to this one.
-        for folder in (py.dll.parent, Path(py.base)):
-            if (folder / "python3.dll").is_file():
-                shutil.copy2(folder / "python3.dll", out_dir)
-                shipped.append("python3.dll")
-                break
-    if sys.platform == "win32":
-        shipped += ship_vc_runtime(out_dir, py)
-    stdlib = _stdlib_dir(sys_dirs)
-    if standalone and auto and stdlib is None:
-        print("PytoPyx embed: no standard library sources found; the exe will "
-              "need an installed Python")
-    if standalone and auto and stdlib is not None and sys.platform == "win32":
-        _phase("runtime")
-        shipped += ship_python_runtime(
-            out_dir, py, stdlib, cache=cache, unused=unused_modules)
-        lib_plan, data_dirs = without_stdlib(
-            out_dir / f"{py.pyname}.zip", stdlib, lib_plan, data_dirs)
-        if any(name == "_tkinter" for name, _ in ext_libs) and ship_tcl(out_dir, py):
-            shipped.append("tcl")
-    else:
-        # A path file left by an earlier build would cut off the system Python.
-        (out_dir / f"{py.pyname}._pth").unlink(missing_ok=True)
-    if sys.platform == "win32":
-        dlls, modules = external_dlls(data_dirs)
-        planned = {rel for rel, _ in lib_plan}
-        lib_plan.extend(m for m in modules if m[0] not in planned)
+    def _ship_external_dlls(self) -> None:
+        dlls, modules = external_dlls(self.data_dirs)
+        planned = {rel for rel, _ in self.lib_plan}
+        self.lib_plan.extend(m for m in modules if m[0] not in planned)
         for rel, dll in dlls:
-            (out_dir / rel).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(dll, out_dir / rel)
-            log_entries.append(f"shipped external DLL: {rel}")
+            (self.out_dir / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(dll, self.out_dir / rel)
+            self.log.append(f"shipped external DLL: {rel}")
         if dlls:
-            shipped.append("share")
+            self.shipped.append("share")
 
-    # Ship the auto-collected pure-Python libraries as bytecode and any
-    # C extensions natively (with their native DLL dependencies), reproducing
-    # their package layout under _libs/.
-    has_libs = bool(lib_plan or ext_libs)
-    libs_dir = out_dir / "_libs"
-    if auto and libs_dir.exists():
-        # The whole directory is generated; drop stale bytecode from an
-        # earlier build (different graph -> different module set).
-        shutil.rmtree(libs_dir)
-    if has_libs:
-        _phase("ship")
+    def ship_libraries(self) -> None:
+        """Ship the auto-collected pure-Python libraries as bytecode and any
+        C extensions natively (with their native DLL dependencies), reproducing
+        their package layout under ``_libs/``."""
+        self.has_libs = bool(self.lib_plan or self.ext_libs)
+        libs_dir = self.out_dir / "_libs"
+        if self.options.auto and libs_dir.exists():
+            # The whole directory is generated; drop stale bytecode from an
+            # earlier build (different graph -> different module set).
+            shutil.rmtree(libs_dir)
+        if not self.has_libs:
+            return
+        self.phase("ship")
         libs_dir.mkdir(parents=True, exist_ok=True)
-        if lib_plan:
-            _write_lib_module_plan(libs_dir, lib_plan, cache=cache)
-            for pkg_dir in data_dirs:
+        if self.lib_plan:
+            _write_lib_module_plan(libs_dir, self.lib_plan, cache=self.options.cache)
+            for pkg_dir in self.data_dirs:
                 _copy_package_data(libs_dir, pkg_dir)
-        if ext_libs:
-            log_entries.append("native DLL resolution:")
-            def _dll_log(msg: str) -> None:
-                log_entries.append(msg)
-            for name, binpath in ext_libs:
+        if self.ext_libs:
+            self.log.append("native DLL resolution:")
+            for name, binpath in self.ext_libs:
                 nativeio.copy_with_dependencies(
-                    libs_dir, name, binpath, py.base, _dll_log
+                    libs_dir, name, binpath, self.python.base, self.log.append
                 )
-        _copy_package_info(libs_dir, packages)
+        _copy_package_info(libs_dir, self.packages)
 
-    # Bundle extra non-Python assets (frontends, configs, ...).  Without
-    # --pack-assets each path is copied as-is preserving its top-level name.
-    # With it, every *directory* is archived into a GPAK v4 pak under
-    # _resources\ (entries stored with the "<stem>/" prefix so assetsrv's
-    # exact full-path routing resolves them) and the reader DLLs are shipped
-    # hidden in _resources\vpk\.
-    resources_dir = out_dir / "_resources"
+    def ship_data(self) -> None:
+        """Bundle extra non-Python assets (frontends, configs, ...).
 
-    _phase("data")
-    _remove_copied_code(out_dir, listed_code)
-    if not pack_assets:
-        for d in data:
-            data_src = Path(d)
-            if not data_src.exists():
-                raise CompilerError(f"data path not found: {data_src}")
-            data_dest = out_dir / data_src.name
-            if data_src.is_dir():
-                _copy_data_dir(data_src, data_dest)
+        Without ``--pack-assets`` each path is copied as-is preserving its
+        top-level name.  With it, every *directory* is archived into a GPAK v4
+        pak under ``_resources\\`` (entries stored with the "<stem>/" prefix so
+        assetsrv's exact full-path routing resolves them) and the reader DLLs
+        are shipped hidden in ``_resources\\vpk\\``."""
+        self.phase("data")
+        _remove_copied_code(self.out_dir, self.listed_code)
+        for d in self.data:
+            if not d.exists():
+                raise CompilerError(f"data path not found: {d}")
+        if self.pack_assets:
+            self._check_asset_tools()
+            self._remove_old_assets()
+            self._pack_data()
+            self._ship_asset_readers()
+        else:
+            self._copy_data()
+
+    def _copy_data(self) -> None:
+        for src in self.data:
+            dest = self.out_dir / src.name
+            if src.is_dir():
+                _copy_data_dir(src, dest)
             else:
-                shutil.copy2(data_src, data_dest)
-            log_entries.append(f"bundled data: {data_src} -> {data_dest}")
-    else:
-        # --- Protected-assets (packed) branch ---
-        if vpk_tool is None:
+                shutil.copy2(src, dest)
+            self.log.append(f"bundled data: {src} -> {dest}")
+
+    def _check_asset_tools(self) -> None:
+        if self.vpk_tool is None:
             raise CompilerError(
                 "vpk.dll not found; build it in the Rust workspace (cargo "
                 "build --release -p vpkpack) or pass --vpk / PYTOPYX_VPK"
             )
-        if assets_mode == "serve" and serve_dll is None:
+        if self.options.assets_mode == "serve" and self.serve_dll is None:
             raise CompilerError(
                 "assetsrv.dll not found for --assets-mode serve; build it or pass "
                 "--assets-dll / PYTOPYX_SERVE_DLL"
             )
-        if assets_mode == "extract" and vpkg_dll is None:
+        if self.options.assets_mode == "extract" and self.unvpk_dll is None:
             raise CompilerError(
                 "unvpk.dll not found for --assets-mode extract; build it or pass "
                 "--vpk-dll / PYTOPYX_VPK_DLL"
             )
 
-        # Stale archives/DLLs from an earlier build are regenerated, as are
-        # any plain copies at the output root (a pre-assets build left those).
+    def _remove_old_assets(self) -> None:
+        """Stale archives/DLLs from an earlier build are regenerated, as are
+        any plain copies at the output root (a pre-assets build left those)."""
+        resources_dir = self.out_dir / "_resources"
         if resources_dir.exists():
             for old in resources_dir.rglob("*.pak"):
                 old.unlink()
-            old_vpk_dir = resources_dir / "vpk"
-            if old_vpk_dir.exists():
-                shutil.rmtree(old_vpk_dir)
-            for stale_stem in resources_dir.iterdir():
-                if stale_stem.is_dir() and stale_stem.name != "vpk":
-                    shutil.rmtree(stale_stem)
-        for d in data:
-            stale = out_dir / Path(d).name
+            for folder in list(resources_dir.iterdir()):
+                if folder.is_dir():
+                    shutil.rmtree(folder)
+        for d in self.data:
+            stale = self.out_dir / d.name
             if stale.is_dir():
                 shutil.rmtree(stale)
 
-        seen_stems: "set[str]" = set()
-        for d in data:
-            data_src = Path(d)
-            if not data_src.exists():
-                raise CompilerError(f"data path not found: {data_src}")
-            if not data_src.is_dir():
-                data_dest = resources_dir / data_src.name
-                data_dest.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(data_src, data_dest)
-                log_entries.append(
-                    f"bundled data (unpacked, files are not paked): {data_src}")
+    def _pack_data(self) -> None:
+        resources_dir = self.out_dir / "_resources"
+        level = self.options.vpk_level
+        seen: "set[str]" = set()
+        for src in self.data:
+            if not src.is_dir():
+                resources_dir.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, resources_dir / src.name)
+                self.log.append(f"bundled data (unpacked, files are not paked): {src}")
                 continue
-            stem = data_src.name
-            if stem in seen_stems:
+            stem = src.name
+            if stem in seen:
                 raise CompilerError(
                     f"--data {stem!r} appears twice under --pack-assets; "
                     "asset stems must be unique"
                 )
-            seen_stems.add(stem)
-            pak_dir = resources_dir / stem
-            if pak_dir.exists():
-                shutil.rmtree(pak_dir)
-            pak_path = pak_dir / f"{stem}.pak"
-            _pack_data_dir(work, data_src, pak_path, vpk_tool, _derive_vpk_key(vpk_key), vpk_level)
-            log_entries.append(
-                f"packed data: {data_src} -> {pak_path} (GPAK v4, zstd level "
-                f"{vpk_level})"
-            )
+            seen.add(stem)
+            pak_path = resources_dir / stem / f"{stem}.pak"
+            _pack_data_dir(self.work, src, pak_path, self.vpk_tool,
+                           _derive_vpk_key(self.vpk_key), level)
+            self.log.append(
+                f"packed data: {src} -> {pak_path} (GPAK v4, zstd level {level})")
 
-        vpk_dir = resources_dir / "vpk"
+    def _ship_asset_readers(self) -> None:
+        vpk_dir = self.out_dir / "_resources" / "vpk"
         vpk_dir.mkdir(parents=True, exist_ok=True)
-        if serve_dll is not None:
-            shutil.copy2(serve_dll, vpk_dir / "assetsrv.dll")
-        if vpkg_dll is not None:
-            shutil.copy2(vpkg_dll, vpk_dir / "unvpk.dll")
-        if not vpk_no_hidden:
+        if self.serve_dll is not None:
+            shutil.copy2(self.serve_dll, vpk_dir / "assetsrv.dll")
+        if self.unvpk_dll is not None:
+            shutil.copy2(self.unvpk_dll, vpk_dir / "unvpk.dll")
+        if not self.options.vpk_no_hidden:
             _set_hidden_attributes(vpk_dir)
-            log_entries.append("hid _resources\\vpk (FILE_ATTRIBUTE_HIDDEN|SYSTEM)")
-
-        log_entries.append(
+            self.log.append("hid _resources\\vpk (FILE_ATTRIBUTE_HIDDEN|SYSTEM)")
+        self.log.append(
             "packed output ships only archives (_resources\\<stem>\\<stem>.pak); "
             "unpacked --data copies are never written"
         )
 
-    generated = [out_dir / "_libs"] if has_libs else []
-    if pack_assets:
-        generated.append(resources_dir)
-    else:
-        generated.extend(out_dir / Path(d).name for d in data if Path(d).is_dir())
-    generated.extend(out_dir / name for name in shipped if (out_dir / name).is_dir())
-    original_dirs = [Path(d).resolve() for d in data if Path(d).is_dir()]
-    for folder in generated:
-        if folder.parent != out_dir or folder.name in ("", ".", ".."):
-            continue
-        target = folder.resolve()
-        if any(target.is_relative_to(src) or src.is_relative_to(target) for src in original_dirs):
-            continue
-        _prune_empty(folder)
+    def prune(self) -> None:
+        """Remove empty folders from what this build generated."""
+        out_dir = self.out_dir
+        data_dirs = [d for d in self.data if d.is_dir()]
+        generated = [out_dir / "_libs"] if self.has_libs else []
+        if self.pack_assets:
+            generated.append(out_dir / "_resources")
+        else:
+            generated.extend(out_dir / d.name for d in data_dirs)
+        generated.extend(out_dir / name for name in self.shipped if (out_dir / name).is_dir())
+        originals = [d.resolve() for d in data_dirs]
+        for folder in generated:
+            if folder.parent != out_dir or folder.name in ("", ".", ".."):
+                continue
+            target = folder.resolve()
+            if any(target.is_relative_to(src) or src.is_relative_to(target) for src in originals):
+                continue
+            _prune_empty(folder)
 
-    if mode == "setup":
-        if setup_iss is not None:
-            custom = Path(setup_iss)
+    def make_installer(self) -> None:
+        out_dir = self.out_dir
+        if self.options.setup_iss is not None:
+            custom = Path(self.options.setup_iss)
             if not custom.is_file():
                 raise CompilerError(f"custom installer script not found: {custom}")
             script_text = custom.read_text(encoding="utf-8")
             (out_dir / "setup.iss").write_text(script_text, encoding="utf-8")
-            if log_entries:
-                log_entries.append(f"using custom installer script: {custom.name}")
+            if self.log:
+                self.log.append(f"using custom installer script: {custom.name}")
         else:
-            if not pack_assets:
-                shipped += [Path(d).name for d in data]
-            shipped = [name for name in shipped if (out_dir / name).exists()]
-            _write_installer_script(out_dir, exe_name_full, shipped)
+            if not self.pack_assets:
+                self.shipped += [d.name for d in self.data]
+            shipped = [name for name in self.shipped if (out_dir / name).exists()]
+            _write_installer_script(out_dir, self.programs[0].name, shipped)
         earlier = {p: p.stat().st_mtime_ns for p in out_dir.glob("*.exe")}
         setup = _run_installer(out_dir)
         if setup is not None and setup.stat().st_mtime_ns != earlier.get(setup):
-            programs.append(setup)
-    _replace_programs(out_dir, programs)
+            self.programs.append(setup)
 
-    if log_entries and log_path is not None:
-        log_path.parent.mkdir(parents=True, exist_ok=True)
-        log_path.write_text("\n".join(log_entries) + "\n", encoding="utf-8")
-
-    _phase("done")
-    if _timings:
-        # Per-phase durations let the CLI and the GUI console panel show where
-        # the build time actually went (graph/translate/cythonize/compile/link
-        # are all skipped on a warm build) instead of an opaque total.
-        total = sum(sec for _, sec in _timings)
-        summary = "PytoPyx embed: timings: " + " ".join(
-            f"{name}={sec:.2f}s" for name, sec in _timings
-        ) + f" total={total:.2f}s"
+    def finish(self) -> None:
+        """Write the log and print where the time of the build went."""
+        self.phase("done")
+        summary = self.phase.summary()
         print(summary)
-        if log_path is not None:
-            with log_path.open("a", encoding="utf-8") as fh:
-                fh.write(summary + "\n")
-    return exe_path
+        if self.log_path is not None:
+            self.log_path.parent.mkdir(parents=True, exist_ok=True)
+            self.log_path.write_text(
+                "\n".join([*self.log, summary]) + "\n", encoding="utf-8")

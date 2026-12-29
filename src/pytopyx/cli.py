@@ -116,8 +116,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
 def build_cmd_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="pytopyx build",
-        description="Compile a .py/.pyx into a native .pyd extension, "
-        "auto-detecting a C compiler (MinGW gcc first, then MSVC cl).",
+        description="Compile a .py/.pyx into a native .pyd extension "
+        "(.so on Linux), auto-detecting a C compiler (gcc first, then MSVC cl).",
     )
     _add_version(parser)
     parser.add_argument("source", metavar="INPUT", help="input .py or .pyx file")
@@ -128,7 +128,7 @@ def build_cmd_parser() -> argparse.ArgumentParser:
         "--out",
         metavar="DIR",
         default="build",
-        help="output directory for the .pyd (default: ./build)",
+        help="output directory for the module (default: ./build)",
     )
     parser.add_argument(
         "--prefer",
@@ -237,7 +237,7 @@ def rust_cmd_parser() -> argparse.ArgumentParser:
         "--out",
         metavar="DIR",
         default="build",
-        help="output directory for the .pyd (default: ./build)",
+        help="output directory for the module (default: ./build)",
     )
     parser.add_argument(
         "--prefer",

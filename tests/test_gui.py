@@ -199,8 +199,8 @@ def test_worker_stop_emits_stopped(tmp_path):
     from pytopyx.compilers import discover_compilers
     from pytopyx_gui.backend import BuildWorker
 
-    if not any(c.kind == "gcc" for c in discover_compilers()):
-        pytest.skip("no gcc compiler available on this machine")
+    if sys.platform != "win32" or not any(c.kind == "gcc" for c in discover_compilers()):
+        pytest.skip("no gcc for Windows on this machine")
 
     main = tmp_path / "main.py"
     main.write_text("print('hi')\n", encoding="utf-8")
@@ -288,8 +288,8 @@ def test_worker_builds_real_exe(tmp_path):
     from pytopyx.compilers import discover_compilers
     from pytopyx_gui.backend import BuildWorker
 
-    if not any(c.kind == "gcc" for c in discover_compilers()):
-        pytest.skip("no gcc compiler available on this machine")
+    if sys.platform != "win32" or not any(c.kind == "gcc" for c in discover_compilers()):
+        pytest.skip("no gcc for Windows on this machine")
 
     main = tmp_path / "main.py"
     main.write_text("print('hello from pytopyx')\n", encoding="utf-8")
@@ -341,8 +341,8 @@ def test_worker_builds_packed_assets(tmp_path):
     from pytopyx.compilers import discover_compilers
     from pytopyx_gui.backend import BuildWorker
 
-    if not any(c.kind == "gcc" for c in discover_compilers()):
-        pytest.skip("no gcc compiler available on this machine")
+    if sys.platform != "win32" or not any(c.kind == "gcc" for c in discover_compilers()):
+        pytest.skip("no gcc for Windows on this machine")
 
     main = tmp_path / "main.py"
     main.write_text("print('packed run')\n", encoding="utf-8")
@@ -533,7 +533,7 @@ def test_relative_output_is_next_to_the_program(tmp_path):
 def test_worker_single_file_modes(tmp_path, mode):
     import queue
 
-    from pytopyx.compilers import discover_compilers
+    from pytopyx.compilers import MODULE_SUFFIX, discover_compilers
     from pytopyx_gui.backend import BuildWorker
     from pytopyx_gui.settings import BuildSettings
 
@@ -551,7 +551,8 @@ def test_worker_single_file_modes(tmp_path, mode):
     done = [e for e in seen if e[0] == "done"]
     assert done, seen
     assert Path(done[0][1]).is_file()
-    assert Path(done[0][1]).suffix == "." + mode
+    suffix = MODULE_SUFFIX if mode == "pyd" else ".pyx"
+    assert Path(done[0][1]).name == "fast" + suffix
     repeat = BuildWorker(kwargs, queue.Queue(), worker.snapshot)
     repeat.run()
     assert repeat.unchanged
@@ -703,8 +704,8 @@ def test_repeat_embed_and_empty_folders(tmp_path):
     from pytopyx.compilers import discover_compilers
     from pytopyx_gui.backend import BuildWorker
 
-    if not discover_compilers():
-        pytest.skip("no compiler")
+    if sys.platform != "win32" or not discover_compilers():
+        pytest.skip("no compiler for Windows")
     main = tmp_path / "main.py"
     main.write_text("import helper\nprint(helper.x)")
     helper = tmp_path / "helper.py"

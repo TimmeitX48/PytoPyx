@@ -13,6 +13,7 @@ The public, stable API is re-exported here (and from :mod:`pytopyx`).
 """
 
 from .discovery import (
+    MODULE_SUFFIX,
     NO_COMPILER_MESSAGE,
     W64DEVKIT_URL,
     Compiler,
@@ -30,6 +31,7 @@ from .pyd_build import build_package, build_pyd
 from .rust_build import build_rust
 
 __all__ = [
+    "MODULE_SUFFIX",
     "Compiler",
     "CompilerError",
     "PythonEnv",
