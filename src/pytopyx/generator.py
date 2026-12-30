@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Set
 
 from .arrays import CASTS, SUPPORT, SUPPORT4
-from .boxing import CHAR_SUPPORT, OBJECT_MARK, Boxer
+from .boxing import CHAR_SUPPORT, OBJECT_MARK, ORD_HELPER, ORD_SUPPORT, Boxer
 from .cythonsafe import DefaultNames, drop_type_params
 from .libm import support as math_support
 from .models import Annotation, TypeInfo
@@ -147,8 +147,13 @@ class PyxGenerator:
         }
         for i, modules in plans.items():
             tree.body[i] = self._cimport(tree.body[i], modules)
+        own_ord = self._binds(tree, "ord")
         boxer = Boxer(self.types)
         tree = boxer.visit(tree)
+        if own_ord:
+            boxer.ords.clear()
+        for call in boxer.ords:  # now that nothing asks for its type any more
+            call.func = ast.Name(ORD_HELPER, ast.Load())
         self._masked_strings(tree)
         self._functions_and_classes(tree, "")
         self._imports(tree)
@@ -165,6 +170,8 @@ class PyxGenerator:
             support += SUPPORT4
         if boxer.chars:
             support += ("\n" if support else "") + CHAR_SUPPORT
+        if boxer.ords:
+            support += ("\n" if support else "") + ORD_SUPPORT
         if boxer.math:
             support += ("\n" if support else "") + math_support(boxer.math)
         if support:
@@ -177,6 +184,17 @@ class PyxGenerator:
             tree.body.insert(at, self._line(support))
         ast.fix_missing_locations(tree)
         return f"{DIRECTIVES}\n{self._finish(ast.unparse(tree))}\n"
+
+    def _binds(self, tree: ast.Module, name: str) -> bool:
+        """Does anything in the module give the builtin *name* another meaning?"""
+        return not self.types.is_builtin(name) or any(
+            isinstance(n, ast.Name) and n.id == name and not isinstance(n.ctx, ast.Load)
+            or isinstance(n, ast.arg) and n.arg == name
+            or isinstance(n, (*FuncNode, ast.ClassDef)) and n.name == name
+            or isinstance(n, ast.alias) and (n.asname or n.name) == name
+            or isinstance(n, ast.ExceptHandler) and n.name == name
+            for n in ast.walk(tree)
+        )
 
     # ------------------------------------------------------------------
     # Placeholders

@@ -247,6 +247,20 @@ def appended(parts):
             parts.missing = 1
     return n
 
+def codes(x):
+    out = []
+    for f in (lambda: ord(x), lambda: [ord(c) for c in x], lambda: ord(x) * 2 ** 40 * 2 ** 40,
+              lambda: ord(x) or 1, lambda: ord("ab"), lambda: ord(b"a"), lambda: ord(x[:2])):
+        try:
+            out.append(f())
+        except (TypeError, ValueError) as exc:
+            out.append((type(exc).__name__, "ord() expected a character" in str(exc)))
+    return out
+
+def code(x):
+    n = ord(x)
+    return n, n + 1, ord(x) - 48, ord(x) * ord(x), ord(x) / 2, max(ord(x), 0.5), -ord(x)
+
 def padded(x):
     return ("%s-%5s|%-5s|%5d|%5r|%.1s" % (x, x, x, 3, x, "xyz"), "%5s" % x if x else x,
             "%*s" % (6, x), "%5a|%5.1s" % (x, x))
@@ -345,7 +359,7 @@ SECOND = [0, 1, -1, 3, 99, -99, True, 1.0, None, 2**70, -(2**63), "a", "ab", "",
 ONE = [
     "tokens", "classes", "strings", "truth", "first_true", "numbers", "after_loop",
     "bound_before", "previous", "number_at", "counted", "rebound", "changed", "copies", "walrus",
-    "ternary", "edited", "edited_copy", "appended", "padded", "errors", "closure", "same",
+    "ternary", "edited", "edited_copy", "appended", "padded", "codes", "code", "errors", "closure", "same",
     *(["matched"] if sys.version_info >= (3, 10) else []),
 ]
 TWO = ["membership", "skip", "number_at", "backwards", "indexes", "pairs", "reader"]
@@ -379,8 +393,6 @@ def check(modules, name, *args):
 @pytest.mark.parametrize("name", ONE)
 def test_one_argument(modules, name):
     for text in [*TEXTS, *OTHERS]:
-        if name == "numbers" and isinstance(text, (list, Text)):
-            continue  # ord("bc") is another exception in Cython
         check(modules, name, text)
 
 

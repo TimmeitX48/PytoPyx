@@ -36,6 +36,7 @@ from .prover import (
     combine,
     const_int,
     hull,
+    is_char_literal,
 )
 
 #: Marker call, printed as ``<object>(...)`` by the generator.
@@ -56,6 +57,17 @@ _BOX_ARGS = frozenset({"pow", "divmod"})
 #: ``%5s`` in a format string.
 _PADDED = re.compile(r"%[^%a-zA-Z]*\d[^%a-zA-Z]*[sra]")
 
+#: ``ord`` with the exception of Python.  Cython's own raises a ValueError for
+#: a string of another length.
+ORD_HELPER = "_ptp_ord"
+ORD_SUPPORT = f'''\
+cdef inline long {ORD_HELPER}(object c) except -1:
+    if isinstance(c, str) and len(<str>c) != 1:
+        raise TypeError(
+            f"ord() expected a character, but string of length {{len(<str>c)}} found")
+    return ord(c)
+'''
+
 _NO_FACTS = FunctionFacts(None, "<module>")
 
 
@@ -75,6 +87,8 @@ class Boxer(ast.NodeTransformer):
         self.math: Set[str] = set()
         #: ``CHAR_HELPER`` is used.
         self.chars = False
+        #: calls of ``ord`` with an object, see ``ORD_HELPER``.
+        self.ords: List[ast.Call] = []
 
     # -- characters ---------------------------------------------------------
     def _is_text(self, node: ast.AST) -> bool:
@@ -241,6 +255,11 @@ class Boxer(ast.NodeTransformer):
         ):
             node.args = [self._raw(node.args[0])]
             return node
+        if isinstance(f, ast.Name) and f.id == "ord" and len(node.args) == 1 and not (
+            node.keywords or is_char_literal(node.args[0])
+            or isinstance(node.args[0], ast.Starred)
+        ):
+            self.ords.append(node)
         node = self.generic_visit(node)
         name = self.types.math_function(node, self.facts.shadow)
         if name and self.facts is not _NO_FACTS and all(map(self._is_double, node.args)):
