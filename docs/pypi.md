@@ -72,7 +72,17 @@ def sum_indices(n):
     return total
 ```
 
-Type hints are not required. Compiled, this function runs about 70 times faster than in Python 3.12. Other calculations with floating-point numbers gain 8 to 50 times, integer code 1.5 to 4 times, and code that mostly calls libraries gains nothing: [measurements](https://timmeitx48.github.io/faq/).
+Type hints are not required. Compiled, this function runs about 70 times faster than in Python 3.12. Typical gains for other code:
+
+| Code | Speedup over Python 3.12 |
+| --- | --- |
+| Loops over numpy arrays | 100 to 560 times |
+| Loops over the characters of a string | 10 to 60 times |
+| Calculations with floating-point numbers | 8 to 50 times |
+| Integer code | 1.5 to 4 times |
+| Code that mostly works with objects or calls libraries | little or nothing |
+
+The numpy loops are compared with the same loops in Python, not with numpy's vectorized functions. [Measurements](https://github.com/TimmeitX48/PytoPyx#speed).
 
 ## Build
 
