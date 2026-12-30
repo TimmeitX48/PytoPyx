@@ -25,7 +25,7 @@ import zipfile
 from pathlib import Path
 from typing import List, Optional
 
-from .discovery import CompilerError, module_stem
+from .discovery import MACOS, CompilerError, module_stem
 from ..backends import RustPyO3Backend
 from ..translator import Translator
 
@@ -69,16 +69,17 @@ def _use_cargo(
 ) -> None:
     env = dict(os.environ)
     env["PYO3_PYTHON"] = interpreter
-    _run(
-        ["cargo", "build", "--release", "--manifest-path", str(crate / "Cargo.toml")],
-        crate,
-        env,
-    )
+    cmd = ["cargo", "rustc", "--release", "--manifest-path", str(crate / "Cargo.toml")]
+    if MACOS:
+        # The names of Python are found in the program that loads the module.
+        cmd += ["--", "-C", "link-arg=-undefined", "-C", "link-arg=dynamic_lookup"]
+    _run(cmd, crate, env)
     if sys.platform == "win32":
         built = crate / "target" / "release" / f"{crate_name}.dll"
         suffix = ".pyd"
     else:
-        built = crate / "target" / "release" / f"lib{crate_name}.so"
+        built = crate / "target" / "release" / (
+            f"lib{crate_name}" + (".dylib" if MACOS else ".so"))
         suffix = ".so"
     if not built.is_file():
         raise CompilerError(f"rust build finished but {built} was not produced")
