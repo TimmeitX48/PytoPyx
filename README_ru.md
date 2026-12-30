@@ -178,6 +178,9 @@ pytopyx gui [app.py]           # то же из терминала
 3. копия `appkit.dll` → `tooling\appkit.pyd`;
 4. `python exe\build.py`: `dist\pytopyx` с `pytopyx.exe` и `pytopyx-gui.exe`.
 
+Чтобы подписать обе программы, запишите в `PYTOPYX_SIGN` параметры сертификата для
+`signtool`, например `/sha1 ОТПЕЧАТОК`.
+
 Флаги: `-SkipFrontend`, `-SkipRust` (взять готовый `appkit.pyd`), `-SkipPython`
 (остановиться после `appkit.pyd`), `-Smoke` (ещё и открыть настоящее окно в
 тесте).

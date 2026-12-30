@@ -3,8 +3,13 @@ line) and ``pytopyx-gui.exe`` (window), which share everything else.
 
 Two programs, because Windows opens a console for one kind of exe and does not
 let a terminal wait for the other.
+
+With ``PYTOPYX_SIGN`` set both are signed.  It holds the certificate as options
+of signtool: ``/sha1 THUMBPRINT`` or ``/f cert.pfx /p PASSWORD``.
 """
 
+import os
+import shlex
 import shutil
 import sys
 import tempfile
@@ -25,6 +30,7 @@ from pytopyx.compilers.embed.cache import write_code_hashes  # noqa: E402
 from pytopyx.compilers.embed.inno import _stage_inno  # noqa: E402
 from pytopyx.compilers.embed.pack import _sha256_file  # noqa: E402
 from pytopyx.compilers.embed.runtime import ship_tcl  # noqa: E402
+from pytopyx.proc import run_tool  # noqa: E402
 
 _HERE = _REPO / "exe"
 _TOOLING = _REPO / "tooling"
@@ -123,6 +129,30 @@ def _stage_docs(out: Path) -> None:
         _copy(Path(found[0].locate()), licenses / f"{dist}.txt")
 
 
+def _find_signtool() -> str:
+    found = shutil.which("signtool")
+    if found:
+        return found
+    kits = Path(os.environ.get("ProgramFiles(x86)", "")) / "Windows Kits" / "10" / "bin"
+    tools = sorted(
+        kits.glob("10.*/x64/signtool.exe"),
+        key=lambda p: [int(n) for n in p.parts[-3].split(".")])
+    if not tools:
+        raise SystemExit("error: signtool.exe not found, install the Windows SDK")
+    return str(tools[-1])
+
+
+def _sign(programs: "list[Path]", certificate: str) -> None:
+    """Sign with a time stamp, so that the signature outlives the certificate."""
+    options = [o.strip('"') for o in shlex.split(certificate, posix=False)]
+    result = run_tool([
+        _find_signtool(), "sign", *options, "/fd", "sha256",
+        "/tr", "http://timestamp.digicert.com", "/td", "sha256",
+        "/d", "PytoPyx", *map(str, programs)])
+    if result.returncode != 0:
+        raise SystemExit(f"error: signing failed\n{result.stdout}{result.stderr}")
+
+
 def main() -> int:
     if find_compiler() is None:
         print(f"error: {NO_COMPILER_MESSAGE}", file=sys.stderr)
@@ -141,6 +171,8 @@ def main() -> int:
     _stage_python(_OUT)
     _stage_tools(_OUT)
     _stage_docs(_OUT)
+    if os.environ.get("PYTOPYX_SIGN"):
+        _sign(sorted(_OUT.glob("*.exe")), os.environ["PYTOPYX_SIGN"])
     print(f"built {_OUT} in {time.time() - started:.0f} s")
     return 0
 

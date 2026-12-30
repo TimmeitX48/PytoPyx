@@ -178,6 +178,9 @@ Node.js, Rust and a C compiler):
 3. copy `appkit.dll` → `tooling\appkit.pyd`;
 4. `python exe\build.py`: `dist\pytopyx` with `pytopyx.exe` and `pytopyx-gui.exe`.
 
+To sign both programs, set `PYTOPYX_SIGN` to the certificate options of `signtool`,
+for example `/sha1 THUMBPRINT`.
+
 Flags: `-SkipFrontend`, `-SkipRust` (reuse `appkit.pyd`), `-SkipPython` (stop
 after `appkit.pyd`), `-Smoke` (also open the real window in a test).
 
