@@ -369,7 +369,7 @@ PytoPyx in `DIR`.
 | result | equal for callers that keep the promise | the same as in Python |
 
 Measured (gcc, Python 3.12), no annotations needed: a sum of floats in a loop
-about 65x faster, the Mandelbrot set 48x, stepping a moving body 20x, Newton's
+about 70x faster, the Mandelbrot set 55x, stepping a moving body 20x, Newton's
 method 8x. Integer code gains 1.5x to 4x. Method calls on a class whose
 attributes are annotated as `float` are 6x faster (1.2x with `--exact`). Code
 dominated by library calls gains nothing.
