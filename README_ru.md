@@ -225,6 +225,20 @@ pytopyx gui [app.py]           # то же из терминала
 За отрисовку отвечает OpenGL. В Windows установите зависимости демо и запустите
 `demo\vortex\Vortex.cmd`. Клавиша **B** переключает расчёты между Python и скомпилированным модулем.
 
+### [Демо Lunar Silk с тканью](demo/cloth/README.md)
+
+Lunar Silk моделирует ткань: её можно тянуть, резать и набрасывать на сферу.
+Физику рассчитывает модуль, собранный через PyToPyx, ткань рисует OpenGL.
+В Windows установите зависимости демо и запустите `demo\cloth\Cloth.cmd`.
+
+### [Трассировщик лучей Afterglow](demo/raytracer/README.md)
+
+Afterglow рассчитывает на процессоре сцену со стеклом, отражениями и мягкими тенями.
+Цикл по пикселям собран через PyToPyx, изображение выводит Pygame.
+В Windows установите зависимости демо и запустите `demo\raytracer\Raytracer.cmd`.
+
+В обоих демо клавиша **B** переключает расчёты между Python и скомпилированным модулем.
+
 ---
 
 ## Что выводится
@@ -484,6 +498,8 @@ PytoPyx/
 ├── tooling/                 # нативные инструменты (vpk/unvpk/assetsrv), Inno Setup
 │   └── vpk_packer/          # исходники инструментов на Rust, build.ps1
 ├── demo/vortex/             # симуляция частиц с OpenGL
+├── demo/cloth/              # симуляция ткани с OpenGL
+├── demo/raytracer/          # трассировщик лучей на процессоре
 ├── docs/commands_ru.md      # все команды и флаги
 ├── docs/native-api_ru.md    # формат GPAK и C ABI нативных DLL
 ├── pytest.ini

@@ -221,6 +221,20 @@ Vortex uses PyToPyx to update 100,000 particles and OpenGL to render them.
 On Windows, run `demo\vortex\Vortex.cmd` after installing the demo dependencies.
 Press **B** to switch between the Python and compiled physics modules.
 
+### [Lunar Silk cloth demo](demo/cloth/README.md)
+
+Lunar Silk simulates a cloth that you can pull, cut and drape over a sphere.
+PyToPyx compiles the physics and OpenGL draws the cloth. On Windows, run
+`demo\cloth\Cloth.cmd` after installing the demo dependencies.
+
+### [Afterglow ray tracer](demo/raytracer/README.md)
+
+Afterglow traces a scene with glass, reflections and soft shadows on the CPU.
+PyToPyx compiles the pixel loop and Pygame shows the image. On Windows, run
+`demo\raytracer\Raytracer.cmd` after installing the demo dependencies.
+
+In both demos **B** switches between Python and the compiled module.
+
 ---
 
 ## What it infers
@@ -480,6 +494,8 @@ PytoPyx/
 ├── tooling/                 # native tools (vpk/unvpk/assetsrv), Inno Setup
 │   └── vpk_packer/          # Rust sources of the native tools, build.ps1
 ├── demo/vortex/             # particle simulation with OpenGL
+├── demo/cloth/              # cloth simulation with OpenGL
+├── demo/raytracer/          # ray tracer on the CPU
 ├── docs/commands.md         # all commands and flags
 ├── docs/native-api.md       # GPAK format and native DLL C ABI
 ├── pytest.ini
