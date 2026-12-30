@@ -82,6 +82,7 @@ CHECKS = {
     "float": "type({0}) is float",
     "int": f"type({{0}}) is int and {-MAX_EXACT} <= {{0}} <= {MAX_EXACT}",
 }
+CHECKS["str"] = "type({0}) is str"
 CHECKS["number"] = f"(type({{0}}) is float or {CHECKS['int']})"
 
 UNKNOWN = "?"
@@ -89,6 +90,7 @@ _CTYPE = {
     "float": "double",
     "index": "Py_ssize_t",
     "long": "Py_ssize_t",
+    "char": "Py_UCS4",
     "str": "str",
     "list": "list",
     "dict": "dict",
@@ -100,6 +102,7 @@ _REASON = {
     "float": "every assigned value is a float",
     "index": "counter of a range() loop",
     "long": "every assigned value is an int that fits into 64 bits",
+    "char": "every assigned value is one character",
     "str": "every assigned value is a str",
     "list": "every assigned value is a list",
     "dict": "every assigned value is a dict",
@@ -108,6 +111,7 @@ _REASON = {
     "mv2": "2-D float64 array, only indexed",
 }
 _NUM = ("float", "int", "index", "bool")
+_TEXT = ("str", "char")
 
 # math functions that always return a Python float.
 _MATH_FLOAT = frozenset(
@@ -129,6 +133,11 @@ _STR_METHODS = {
     **{m: "list" for m in "split rsplit splitlines".split()},
     **{m: "int" for m in "find rfind index rindex count".split()},
 }
+
+#: methods of a string that C calculates for a single character.
+CHAR_METHODS = frozenset(
+    "isalpha isdigit isalnum isspace isdecimal isnumeric islower isupper".split())
+_ORDER = (ast.Eq, ast.NotEq, ast.Lt, ast.LtE, ast.Gt, ast.GtE)
 
 #: functions that look at (or rewrite) the local namespace by name.
 _NAMESPACE_CALLS = frozenset({"locals", "vars", "eval", "exec", "dir"})
@@ -170,6 +179,46 @@ def _constant_kind(node: Optional[ast.AST]) -> Optional[str]:
         node = node.operand
     is_float = isinstance(node, ast.Constant) and type(node.value) is float
     return "float" if is_float else None
+
+
+def is_char_literal(node: ast.AST) -> bool:
+    return (
+        isinstance(node, ast.Constant) and type(node.value) is str
+        and len(node.value) == 1
+    )
+
+
+def char_compare(node: ast.AST, is_char, is_text) -> bool:
+    """Does C compare the characters in *node* like Python the strings?
+
+    *is_char* tells a C character, *is_text* a variable of the C type str."""
+    if not isinstance(node, ast.Compare):
+        return False
+    parts = [node.left, *node.comparators]
+    if all(isinstance(op, _ORDER) for op in node.ops):
+        return any(map(is_char, parts)) and all(
+            is_char(x) or is_char_literal(x) for x in parts)
+    if len(node.ops) != 1 or not isinstance(node.ops[0], (ast.In, ast.NotIn)):
+        return False
+    where = parts[1]
+    return is_char(parts[0]) and (
+        is_text(where)
+        or isinstance(where, ast.Constant) and type(where.value) is str
+        or isinstance(where, (ast.Tuple, ast.List, ast.Set)) and bool(where.elts)
+        and all(map(is_char_literal, where.elts))
+    )
+
+
+class _Item(ast.expr):
+    """What a loop over *value* assigns to its variable."""
+
+    _fields = ("value",)
+
+
+class _Count(ast.expr):
+    """The number ``enumerate(value)`` counts."""
+
+    _fields = ("value",)
 
 
 def combine(a, op: ast.operator, b) -> Optional[Tuple[int, int]]:
@@ -481,10 +530,13 @@ class FunctionFacts:
         self.fast: Optional["FastBody"] = None
         #: another one, for arguments that are numpy arrays.
         self.fast_arrays: List["FastBody"] = []
+        #: another one, for arguments that are strings.
+        self.fast_text: Optional["FastBody"] = None
 
     @property
     def fast_bodies(self) -> List["FastBody"]:
-        return [*self.fast_arrays, *([self.fast] if self.fast is not None else [])]
+        single = [f for f in (self.fast_text, self.fast) if f is not None]
+        return [*self.fast_arrays, *single]
 
     @property
     def all_bodies(self) -> List["FastBody"]:
@@ -498,7 +550,7 @@ class FastBody:
     def __init__(self, node: ast.AST, facts: FunctionFacts) -> None:
         self.node = node
         self.facts = facts
-        #: argument -> (C variable, "float", "int", "number" or the test)
+        #: argument -> (C variable, a key of ``CHECKS`` or the test)
         self.checks: Dict[str, Tuple[str, str]] = {}
         #: C variables that the ordinary body does not have -> source name
         self.renamed: Dict[str, str] = {}
@@ -584,10 +636,12 @@ class ProvenTypes:
             if self.c_functions == before:
                 break
         from .arrays import ArraySpecializer
+        from .strings import StringSpecializer
 
         for f in self._facts:
             f.fast = _Specializer(self, f).build()
             f.fast_arrays = ArraySpecializer(self, f).build()
+            f.fast_text = StringSpecializer(self, f).build()
         self.scans.clear()  # the tree is going to be changed
         self._publish()
         return self
@@ -929,6 +983,9 @@ class _Scan:
 class _FunctionProver:
     """Computes the :class:`FunctionFacts` of a single function."""
 
+    #: characters of strings are numbers in C, see :mod:`pytopyx.strings`.
+    CHARS = True
+
     def __init__(
         self,
         owner: ProvenTypes,
@@ -947,6 +1004,8 @@ class _FunctionProver:
         self.object_counters: Set[str] = set()
         #: other ints that are better left as Python objects.
         self.object_ints: Set[str] = set()
+        #: the same for characters.
+        self.object_chars: Set[str] = set()
         #: local name -> bounds of the ints it can hold.
         self.bounds: Dict[str, Tuple[int, int]] = {}
         #: range() loops whose first value has known bounds.
@@ -998,6 +1057,13 @@ class _FunctionProver:
                 if is_range_call(n.iter):
                     simple.add(id(n.target))
                     self._bind(n.target.id, n)
+                elif self.CHARS:
+                    simple.add(id(n.target))
+                    self._bind(n.target.id, _Item(n.iter))
+            elif isinstance(n, ast.For) and self._enumerates(n):
+                for t, value in zip(n.target.elts, (_Count, _Item)):
+                    simple.add(id(t))
+                    self._bind(t.id, value(n.iter.args[0]))
             elif isinstance(n, (*FuncNode, ast.ClassDef)):
                 self._bind(n.name, None)
             elif isinstance(n, (ast.Import, ast.ImportFrom)):
@@ -1023,6 +1089,19 @@ class _FunctionProver:
                 and id(n) not in simple
             ):
                 self._bind(n.id, None)
+
+    def _enumerates(self, loop: ast.For) -> bool:
+        """``for i, x in enumerate(text)``"""
+        t, call = loop.target, loop.iter
+        return (
+            self.CHARS and isinstance(t, ast.Tuple) and len(t.elts) == 2
+            and all(isinstance(x, ast.Name) for x in t.elts)
+            and t.elts[0].id != t.elts[1].id
+            and isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
+            and call.func.id == "enumerate" and self.owner.is_builtin("enumerate")
+            and len(call.args) == 1 and not call.keywords
+            and not isinstance(call.args[0], ast.Starred)
+        )
 
     # -- driver -------------------------------------------------------------
     def prove(self) -> None:
@@ -1051,12 +1130,13 @@ class _FunctionProver:
                 # Identity of a number is lost in a C variable.
                 banned.update(
                     x.id for x in (n.left, *n.comparators) if isinstance(x, ast.Name)
+                    and self.checked.get(x.id) != "str"
                 )
 
             elif isinstance(n, _Match):
-                self.object_ints.update(
-                    x.id for x in ast.walk(n.subject) if isinstance(x, ast.Name)
-                )
+                names = {x.id for x in ast.walk(n.subject) if isinstance(x, ast.Name)}
+                self.object_ints |= names
+                self.object_chars |= names
 
         # ``cdef list x`` means something else where ``list`` is a variable.
         ctypes = {
@@ -1086,8 +1166,14 @@ class _FunctionProver:
                     if self.env[n] == "long"
                     and self._object_cost(n) + self._store_cost(n) >= 0
                 }
-                if not slow and not ints:
+                chars = {
+                    n for n in typed
+                    if self.env[n] == "char"
+                    and self._object_cost(n) + self._char_store_cost(n) >= 0
+                }
+                if not slow and not ints and not chars:
                     break
+                self.object_chars |= chars
                 self.object_counters |= slow
                 self.object_ints |= ints
                 continue
@@ -1161,7 +1247,8 @@ class _FunctionProver:
         """Least fixpoint of the kinds of all local names."""
         env = self.env = {n: None for n in self.bindings}
         for n in sorted(typed_params):
-            env[n] = self.checked.get(n, "float")
+            kind = self.checked.get(n, "float")
+            env[n] = "int" if kind == "long" else kind
         for n in banned:
             env[n] = UNKNOWN
         changed = True
@@ -1174,6 +1261,8 @@ class _FunctionProver:
                 for v in values:
                     k = self._range_kind(v) if isinstance(v, ast.For) else self.kind(v)
                     kind = self._join(kind, k)
+                if kind == "char" and name in self.object_chars:
+                    kind = "str"
                 if kind != env[name]:
                     env[name] = kind
                     changed = True
@@ -1187,7 +1276,7 @@ class _FunctionProver:
             return b
         if b is None or a == b:
             return a
-        return UNKNOWN
+        return "str" if {a, b} == {"char", "str"} else UNKNOWN
 
     # -- checks on how a typed name is used --------------------------------------
     def _loads(self, name: str) -> Iterator[ast.Name]:
@@ -1201,6 +1290,12 @@ class _FunctionProver:
             return all(self._inside_own_loop(u, name) for u in self._loads(name))
         if kind in ("mv1", "mv2"):
             return all(self._buffer_use_ok(u, kind) for u in self._loads(name))
+        if kind in _TEXT:  # Cython refuses to compile ``text[i] = x``
+            return not any(
+                isinstance(p, ast.Subscript) and p.value is u
+                and not isinstance(p.ctx, ast.Load)
+                for u in self._loads(name) for p in (self.parent.get(id(u)),)
+            )
         return True
 
     def _object_cost(self, name: str) -> float:
@@ -1229,6 +1324,49 @@ class _FunctionProver:
                         continue
                     cost += self._weight(n) * (-1 if self._is_c(v) else 0.5)
         return cost
+
+    def _char_store_cost(self, name: str) -> float:
+        """The same for a character: taking it out of a string needs no object."""
+        cost = 0.0
+        for n, _ in self.nodes:
+            if isinstance(n, ast.For):
+                if any(isinstance(t, ast.Name) and t.id == name for t in (
+                        n.target, *getattr(n.target, "elts", ()))):
+                    cost -= 10 * self._weight(n)
+            elif isinstance(n, ast.Assign) and any(
+                isinstance(t, ast.Name) and t.id == name for t in n.targets
+            ):
+                if not is_char_literal(n.value):
+                    cost += self._weight(n) * (-1 if self.is_c_char(n.value) else 0.5)
+        return cost
+
+    def is_c_char(self, node: ast.AST) -> bool:
+        """A character that is a number in the generated code."""
+        if isinstance(node, ast.Name):
+            return self.env.get(node.id) == "char"
+        return (
+            isinstance(node, ast.Subscript) and self._is_c_text(node.value)
+            and self._is_c(node.slice) and self.kind(node) == "char"
+        )
+
+    def _is_c_text(self, node: ast.AST) -> bool:
+        return isinstance(node, ast.Name) and self.env.get(node.id) == "str"
+
+    def char_in_c(self, use: ast.AST) -> bool:
+        """Is the character *use* used without making it a string?"""
+        p = self.parent.get(id(use))
+        if isinstance(p, ast.Attribute) and p.attr in CHAR_METHODS:
+            call = self.parent.get(id(p))
+            return isinstance(call, ast.Call) and call.func is p and not (
+                call.args or call.keywords)
+        if isinstance(p, ast.Call):
+            return (
+                isinstance(p.func, ast.Name) and p.func.id == "ord"
+                and self._builtin("ord") and p.args == [use] and not p.keywords
+            )
+        if isinstance(p, ast.Assign):
+            return all(self.is_c_char(t) for t in p.targets)
+        return char_compare(p, self.is_c_char, self._is_c_text)
 
     def _weight(self, child: ast.AST) -> float:
         weight, node = 1.0, self.parent.get(id(child))
@@ -1296,6 +1434,8 @@ class _FunctionProver:
 
     def in_c(self, use: ast.AST) -> bool:
         """Can the C value of *use* be used without making it an object?"""
+        if self.is_c_char(use):
+            return self.char_in_c(use)
         child, parent = use, self.parent.get(id(use))
         while parent is not None:
             if isinstance(parent, ast.UnaryOp):
@@ -1464,6 +1604,9 @@ class _FunctionProver:
         lo: List[int] = []
         hi: List[int] = []
         down = up = 0
+        if self.checked.get(name) == "long":  # an argument the function changes
+            lo.append(-self.limit)
+            hi.append(self.limit)
         for v in self.bindings[name]:
             if isinstance(v, ast.For):
                 values = [self._loop_bounds(v)]
@@ -1528,6 +1671,8 @@ class _FunctionProver:
 
     def bounds_of(self, node: ast.AST) -> Optional[Tuple[int, int]]:
         """Bounds of an expression that certainly is an int (or a bool)."""
+        if isinstance(node, _Count):
+            return (0, MAX_LEN) if self.kind(node) == "int" else None
         v = const_int(node)
         if v is not None:
             return (v, v) if abs(v) <= INT64 // 2 else None
@@ -1587,6 +1732,8 @@ class _FunctionProver:
         """Exact Python type of an expression; None while still unknown."""
         if isinstance(node, ast.Constant):
             t = type(node.value)
+            if self.CHARS and is_char_literal(node):
+                return "char"
             if t in (bool, int, float, str):
                 return t.__name__
             return UNKNOWN
@@ -1618,7 +1765,7 @@ class _FunctionProver:
             return out
         if isinstance(node, ast.Compare):
             kinds = [self.kind(x) for x in (node.left, *node.comparators)]
-            if all(k in _NUM or k == "str" for k in kinds):
+            if all(k in _NUM or k in _TEXT for k in kinds):
                 return "bool"
             return None if None in kinds else UNKNOWN
         if isinstance(node, ast.NamedExpr):
@@ -1635,7 +1782,9 @@ class _FunctionProver:
             base = self.kind(node.value)
             if base is None:
                 return None
-            if base == "str":
+            if base in _TEXT:
+                if self.CHARS and self.kind(node.slice) in _NUM:
+                    return "char"
                 return "str"
             if base in ("mv1", "mv2"):
                 return "float"
@@ -1656,6 +1805,11 @@ class _FunctionProver:
             return UNKNOWN
         if isinstance(node, ast.Call):
             return self._call_kind(node)
+        if isinstance(node, (_Item, _Count)):
+            k = self.kind(node.value)
+            if k in _TEXT:
+                return "char" if isinstance(node, _Item) else "int"
+            return None if k is None else UNKNOWN
         return UNKNOWN
 
     def _shape_of_buffer(self, node: ast.Subscript) -> bool:
@@ -1671,8 +1825,8 @@ class _FunctionProver:
         if a is None or b is None:
             return None
         op = node.op
-        if a == "str":
-            if isinstance(op, ast.Add) and b == "str":
+        if a in _TEXT:
+            if isinstance(op, ast.Add) and b in _TEXT:
                 return "str"
             if isinstance(op, ast.Mult) and b in ("int", "index", "bool"):
                 return "str"
@@ -1734,7 +1888,9 @@ class _FunctionProver:
                     out: Optional[str] = None
                     for a in node.args:
                         out = self._join(out, self.kind(a))
-                    return out if out in (None, "float", "int", "str") else UNKNOWN
+                    if out in _TEXT:
+                        return "str"
+                    return out if out in (None, "float", "int") else UNKNOWN
             return self._numpy_kind(node)
         if isinstance(f, ast.Attribute):
             if isinstance(f.value, ast.Name) and f.value.id not in self.facts.shadow:
@@ -1745,7 +1901,7 @@ class _FunctionProver:
             base = self.kind(f.value)
             if base is None:
                 return None
-            if base == "str":
+            if base in _TEXT:
                 return _STR_METHODS.get(f.attr, UNKNOWN)
             if base == "dict" and f.attr == "copy" or base == "list" and f.attr == "copy":
                 return base
@@ -1845,6 +2001,8 @@ class _Specializer:
 
     #: larger functions are not duplicated.
     MAX_NODES = 3000
+    #: added to the names of the C variables.
+    SUFFIX = "__c"
 
     def __init__(self, owner: ProvenTypes, facts: FunctionFacts) -> None:
         self.owner = owner
@@ -1940,11 +2098,12 @@ class _Specializer:
         used = _all_names(self.node)
         cname = {}
         for name in wanted:
-            c = name + "__c"
+            c = name + self.SUFFIX
             while c in used:
                 c += "c"
             cname[name] = c
-        rebound = {n for n in wanted if n in self.base.bindings}
+        # A str is the same object in C, so all its uses take the C variable.
+        rebound = {n for n in wanted if n in self.base.bindings or wanted[n] == "str"}
 
         # First with every use taken from the C variable, ...
         trial = copy_tree(self.node)
@@ -1994,7 +2153,8 @@ class _Specializer:
         fast = FastBody(body, facts)
         fast.falls_through = prover.falls_through
         fast.checks = {
-            n: (cname[n], "int" if k == "index" else "number" if n in number else "float")
+            n: (cname[n], "str" if k == "str" else "int" if k in ("index", "long")
+                else "number" if n in number else "float")
             for n, k in wanted.items()
         }
         fast.renamed = {c: n for n, c in cname.items()}
@@ -2003,7 +2163,7 @@ class _Specializer:
         own = {}
         for name, kind in facts.kinds.items():
             if name not in fast.renamed and self.facts.kinds.get(name) != kind:
-                own[name] = name + "__c"
+                own[name] = name + self.SUFFIX
                 while own[name] in used or own[name] in fast.renamed:
                     own[name] += "c"
         # The other way round: typed there, an object here.

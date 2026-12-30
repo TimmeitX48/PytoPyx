@@ -19,6 +19,7 @@ import csv
 import importlib.util
 import os
 import random
+import shutil
 import statistics
 import subprocess
 import sys
@@ -107,6 +108,7 @@ def inputs(benchmarks) -> "dict[str, dict[str, tuple]]":
             "dot_product": (u, v),
             "smoothing": (u,),
             "frobenius_norm": (m,),
+            "count_words": ("The quick, brown fox jumps over 7 lazy dogs. " * 4000,),
         },
     }
 
@@ -189,7 +191,8 @@ def main() -> int:
     try:
         tmp = Path(work.name)
         originals = {n: load(n, SAMPLES / f"{n}.py") for n in ("workload", "benchmarks")}
-        manual = build(SAMPLES / "manual.pyx", tmp / "manual")
+        # Cython writes the C file next to the source.
+        manual = build(Path(shutil.copy(SAMPLES / "manual.pyx", tmp)), tmp / "manual")
         print(" ".join(f"{h:>15}" for h in rows[0]))
         for name, tasks in inputs(originals["benchmarks"]).items():
             variants = {"python": originals[name], "manual": manual}

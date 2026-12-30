@@ -49,7 +49,7 @@ Type hints are not required: PytoPyx infers types from the code itself. In `.pyx
 
 ## Speed
 
-Loops with numbers and numpy elements gain the most. The table shows the time of one
+Loops with numbers, numpy elements and characters of strings gain the most. The table shows the time of one
 call in milliseconds. "By hand" is Cython typed by a person.
 
 | Task | Python | PytoPyx | By hand | Speedup |
@@ -60,10 +60,11 @@ call in milliseconds. "By hand" is Cython typed by a person.
 | Dot product, 200,000 elements | 38.9 | 0.17 | – | 226x |
 | Moving average, 200,000 elements | 123.7 | 1.18 | – | 105x |
 | Car model, one number at a time | 22.0 | 1.58 | 1.58 | 14x |
+| Counting words, 176,000 characters | 8.4 | 0.84 | – | 10x |
 | A* search with `heapq` | 16.7 | 4.41 | 3.12 | 3.8x |
 
 Python here runs the same loops without numpy's vectorized functions. Code that mostly
-works with objects, strings and dictionaries or calls libraries gains little or nothing.
+works with objects and dictionaries or calls libraries gains little or nothing.
 
 Measured on a Ryzen 5 5500 with Windows, Python 3.12 and gcc. The benchmark also checks
 that PytoPyx returns exactly what Python does. To repeat it, run `python tooling/bench.py`
@@ -260,6 +261,25 @@ if type(size) is int and -9007199254740991 <= size <= 9007199254740991:
 The result is the same as in Python for all arguments. There is no second body
 for generators, for functions that contain other functions, `lambda` or
 `locals()`, and where it would gain nothing.
+
+### Characters of strings
+
+A character is a string in Python and a number (`Py_UCS4`) in C. A local that only
+holds characters gets that type, unless it is mostly needed as a string. A function
+that goes through the characters of an argument gets a body for `str`:
+
+```cython
+if type(text) is str:
+    for ch__s in text__s:
+        if ch__s.isalpha() and ch__s != 'x':  # numbers
+            word += <object>(ch__s)           # a string again
+...      # lists, bytes, subclasses of str
+```
+
+Comparisons, `in "abc"`, `ord()` and methods like `isalpha()`, `isdigit()` and
+`isspace()` use the number. An index the function changes (`pos += 1`) is typed too.
+Loops that mostly do this run 10 to 60 times faster, collecting strings from
+characters about twice as fast.
 
 ### numpy arrays in arguments
 

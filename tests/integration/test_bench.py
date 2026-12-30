@@ -31,7 +31,7 @@ def test_benchmarks_match_python(tmp_path):
     )
     assert result.returncode == 0, result.stdout + result.stderr
     lines = table.read_text(encoding="utf-8").splitlines()
-    assert len(lines) == 12 and lines[0].endswith("old/pytopyx")
+    assert len(lines) == 13 and lines[0].endswith("old/pytopyx")
 
 
 def test_slower_code_is_reported(tmp_path):
@@ -52,7 +52,7 @@ def test_slower_code_is_reported(tmp_path):
         capture_output=True, text=True,
     )
     assert result.returncode == 1, result.stdout + result.stderr
-    assert result.stderr.count("times as long as before") == 11
+    assert result.stderr.count("times as long as before") == 12
 
 
 def test_slowdown_has_to_be_confirmed():

@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Set
 
 from .arrays import CASTS, SUPPORT, SUPPORT4
-from .boxing import OBJECT_MARK, Boxer
+from .boxing import CHAR_SUPPORT, OBJECT_MARK, Boxer
 from .cythonsafe import DefaultNames, drop_type_params
 from .libm import support as math_support
 from .models import Annotation, TypeInfo
@@ -163,6 +163,8 @@ class PyxGenerator:
         support = SUPPORT if self._support else ""
         if self._narrow:
             support += SUPPORT4
+        if boxer.chars:
+            support += ("\n" if support else "") + CHAR_SUPPORT
         if boxer.math:
             support += ("\n" if support else "") + math_support(boxer.math)
         if support:

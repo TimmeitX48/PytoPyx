@@ -365,6 +365,8 @@ def _tuple_of(node: ast.AST, size: Optional[int] = None) -> bool:
 class _ArrayProver(_FunctionProver):
     """Knows views of arrays and the numbers that come out of them."""
 
+    CHARS = False
+
     def __init__(self, owner, facts, checked=None, exact=None, opaque=()) -> None:
         super().__init__(owner, facts, checked, exact)
         #: local names that stay objects.
@@ -539,7 +541,7 @@ class _ArrayProver(_FunctionProver):
         elif isinstance(node, ast.IfExp):
             k = super().kind(node)
             return UNKNOWN if k in _TAGGED else k
-        elif isinstance(node, ast.BoolOp):
+        elif isinstance(node, (ast.BoolOp, ast.NamedExpr)):
             k = super().kind(node)
             return UNKNOWN if k in _NP else k
         elif isinstance(node, ast.Subscript):

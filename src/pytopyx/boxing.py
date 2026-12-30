@@ -9,18 +9,22 @@ operand into a Python object (``<object>(x)``) so that Python does the work:
 * ``//`` and ``%`` on doubles (``1.0 // 0.1`` is 9 in Python, 10 in C),
   ``**``, shifts and bit operations;
 * expressions that pick one of several values of different types: Cython
-  converts them to a common C type, so ``max(0, x)`` would return ``0.0``.
+  converts them to a common C type, so ``max(0, x)`` would return ``0.0``;
+* a character, which is a number in C: only comparisons and a few methods
+  use the number.
 """
 
 from __future__ import annotations
 
 import ast
+import re
 from typing import Dict, List, Optional, Set, Tuple
 
 from .arrays import HELPERS
 from .libm import FLOAT_POWER, MAX_EXPONENT, PREFIX
 from .libm import HELPERS as MATH_HELPERS
 from .prover import (
+    CHAR_METHODS,
     _CTYPE,
     INT64,
     MAX_EXACT,
@@ -28,6 +32,7 @@ from .prover import (
     FunctionFacts,
     ProvenTypes,
     call_bounds,
+    char_compare,
     combine,
     const_int,
     hull,
@@ -36,6 +41,10 @@ from .prover import (
 #: Marker call, printed as ``<object>(...)`` by the generator.
 OBJECT_MARK = "__ptp_object__"
 
+#: Makes a string of a character where a cast would bind too weakly.
+CHAR_HELPER = "_ptp_char"
+CHAR_SUPPORT = f"cdef inline object {CHAR_HELPER}(object c):\n    return c\n"
+
 #: builtins Cython may turn into C code with a C result.
 _C_BUILTINS = frozenset(
     "len ord hash abs float int bool isinstance issubclass callable hasattr "
@@ -43,6 +52,9 @@ _C_BUILTINS = frozenset(
 )
 _PICKERS = frozenset({"min", "max"})
 _BOX_ARGS = frozenset({"pow", "divmod"})
+
+#: ``%5s`` in a format string.
+_PADDED = re.compile(r"%[^%a-zA-Z]*\d[^%a-zA-Z]*[sra]")
 
 _NO_FACTS = FunctionFacts(None, "<module>")
 
@@ -61,6 +73,61 @@ class Boxer(ast.NodeTransformer):
         self.facts = _NO_FACTS
         #: ``math`` functions and powers that are calculated in C.
         self.math: Set[str] = set()
+        #: ``CHAR_HELPER`` is used.
+        self.chars = False
+
+    # -- characters ---------------------------------------------------------
+    def _is_text(self, node: ast.AST) -> bool:
+        return isinstance(node, ast.Name) and self.facts.kinds.get(node.id) == "str"
+
+    def _is_char(self, node: ast.AST) -> bool:
+        """A character that is a C number unless it gets boxed."""
+        if isinstance(node, ast.Name):
+            return self.facts.kinds.get(node.id) == "char"
+        return (
+            isinstance(node, ast.Subscript) and self._is_text(node.value)
+            and self.ckind(node.slice) in ("int", "bint")
+        )
+
+    def _raw(self, node: ast.expr) -> ast.expr:
+        """*node*, left a C number if it is a character."""
+        if self._is_char(node):
+            return node if isinstance(node, ast.Name) else self.generic_visit(node)
+        return self.visit(node)
+
+    def visit_Name(self, node):
+        if isinstance(node.ctx, ast.Load) and self._is_char(node):
+            return boxed(node)
+        return node
+
+    def visit_Subscript(self, node):
+        load = isinstance(node.ctx, ast.Load)
+        char = load and self._is_char(node)
+        node.value = self._owner(node.value)
+        node.slice = self.visit(node.slice)
+        return boxed(node) if char else node
+
+    def visit_Attribute(self, node):
+        node.value = self._owner(node.value)
+        return node
+
+    def _owner(self, node: ast.expr) -> ast.expr:
+        """*node* in front of ``.name`` or ``[i]``."""
+        if not self._is_char(node):
+            return self.visit(node)
+        self.chars = True
+        return ast.copy_location(
+            ast.Call(ast.Name(CHAR_HELPER, ast.Load()), [self._raw(node)], []), node)
+
+    def visit_NamedExpr(self, node):
+        node.value = self.visit(node.value)
+        return boxed(node) if self._is_char(node.target) else node
+
+    def visit_Assign(self, node):
+        chars = all(isinstance(t, ast.Name) and self._is_char(t) for t in node.targets)
+        node.value = self._raw(node.value) if chars else self.visit(node.value)
+        node.targets = [self.visit(t) for t in node.targets]
+        return node
 
     # -- scopes -------------------------------------------------------------
     def _function(self, node):
@@ -161,6 +228,19 @@ class Boxer(ast.NodeTransformer):
         return node
 
     def visit_Call(self, node):
+        f = node.func
+        if isinstance(f, ast.Attribute) and f.attr in CHAR_METHODS and not (
+            node.args or node.keywords
+        ) and self._is_char(f.value):
+            f.value = self._raw(f.value)
+            return node
+        if (
+            isinstance(f, ast.Name) and f.id == "ord" and len(node.args) == 1
+            and self.types.is_builtin("ord") and "ord" not in self.facts.shadow
+            and self._is_char(node.args[0])
+        ):
+            node.args = [self._raw(node.args[0])]
+            return node
         node = self.generic_visit(node)
         name = self.types.math_function(node, self.facts.shadow)
         if name and self.facts is not _NO_FACTS and all(map(self._is_double, node.args)):
@@ -198,6 +278,10 @@ class Boxer(ast.NodeTransformer):
         return None
 
     def visit_Compare(self, node):
+        if char_compare(node, self._is_char, self._is_text):
+            node.left = self._raw(node.left)
+            node.comparators = [self._raw(x) for x in node.comparators]
+            return node
         node = self.generic_visit(node)
         parts = [node.left, *node.comparators]
         if any(self.ckind(x) == "double" for x in parts):
@@ -223,6 +307,14 @@ class Boxer(ast.NodeTransformer):
     # -- arithmetic --------------------------------------------------------------
     def visit_BinOp(self, node):
         node = self.generic_visit(node)
+        if (
+            isinstance(node.op, ast.Mod) and isinstance(node.right, ast.Tuple)
+            and isinstance(node.left, ast.Constant) and isinstance(node.left.value, str)
+            and _PADDED.search(node.left.value)
+        ):
+            # Cython makes an f-string of it, which pads on the other side.
+            node.right = boxed(node.right)
+            return node
         if not self._c_safe(node.left, node.op, node.right):
             if isinstance(node.op, ast.Pow):
                 power = self._power(node.left, node.right, node)

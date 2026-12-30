@@ -38,6 +38,16 @@ def frobenius_norm(m):
     return total ** 0.5
 
 
+def count_words(text):
+    words = 0
+    prev = " "
+    for ch in text:
+        if ch.isalpha() and not prev.isalpha():
+            words += 1
+        prev = ch
+    return words
+
+
 def build_inputs():
     rng = np.random.default_rng(7)
     u = rng.random(SIZE)
