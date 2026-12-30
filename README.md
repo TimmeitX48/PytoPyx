@@ -6,6 +6,10 @@ PytoPyx turns a Python file (`.py`) into editable Cython source (`.pyx`).
 It walks the Python abstract syntax tree (AST) to infer types and insert
 Cython declarations. You can review and adjust the generated code before compiling it.
 
+![Lunar Silk demo: cloth physics compiled by PytoPyx](docs/cloth.gif)
+
+The physics of this [cloth demo](demo/cloth/README.md) is Python compiled by PytoPyx: a step takes 1.3 ms instead of 345 ms.
+
 | Task | Command |
 | --- | --- |
 | Preview inferred types without writing a `.pyx` file | `python -m pytopyx example.py --no-write` |
@@ -13,62 +17,57 @@ Cython declarations. You can review and adjust the generated code before compili
 | Compile a Windows extension module (`.pyd`) | `python -m pytopyx build example.pyx` |
 | Package a Windows `.exe` with the interpreter and dependencies | `python -m pytopyx embed main.py` |
 
-## Python source obfuscation before Cython
+## How does automatic type inference work?
 
-Use this feature to protect intellectual property in your own code. Do not use it to
-conceal malicious functionality. Choose **Python obfuscation** in the GUI or use
-Python 3.9–3.13 with pytest installed for the CLI.
+Save this function as `example.py` and run `python -m pytopyx example.py example.pyx`.
 
-```bash
-pytopyx project -o protected --level basic
-pytopyx obfuscate app.py -o checked --level full --whitelist App,load
-pytopyx build checked/app.py -o binaries --exact
+```python
+def sum_indices(n):
+    total = 0.0
+    for i in range(n):
+        total += float(i)
+    return total
 ```
 
-For a single build step, select **Obfuscate before building** for a PYD, EXE or installer.
-The equivalent CLI commands are
+Open `example.pyx` to see the two new declarations. The example below omits the generated comments and Cython directive.
 
-```bash
-pytopyx build app.py -o binaries --exact --obfuscate
-pytopyx embed main.py -o dist --obfuscate
+```cython
+def sum_indices(n):
+    cdef double total
+    cdef Py_ssize_t i
+    total = 0.0
+    for i in range(n):
+        total += float(i)
+    return total
 ```
 
-The checkbox applies **strings** to project modules in memory before Cython translation.
-Module names stay unchanged. No intermediate Python project is written. Use the
-standalone obfuscation mode to run pytest or customize exclusions.
+PytoPyx infers `double` for the floating-point accumulator and `Py_ssize_t`
+for the loop counter. The unannotated argument `n` stays a Python object.
+To measure any speedup, compile the module and compare its results and runtime with the original function.
 
-Start with **basic** for conservative renaming of locals and internal variables,
-classes, functions and methods. Parameters, dataclass fields, decorated definitions,
-literal `__all__` exports and names referenced in strings are preserved. A single
-ambiguous use can reserve a name across the project. Public API changes require
-`--rename-public`. Use `--whitelist` for dynamic access, plugins, serialization and external callers.
+Type hints are not required: PytoPyx infers types from the code itself. In `.pyx` and `.pyd` builds, a `float` annotation on a function argument also turns it into a C `double`.
 
-**strings** adds import-time XOR decoding of ordinary string literals. The embedded key
-offers no secrecy. F-string text, annotations, match patterns and docstrings are kept.
-**full** also renames eligible internal files imported via simple relative imports
-such as `from ._impl import f`. Optional `--strip` removes docstrings and comments except
-shebangs and encoding declarations. This changes `__doc__`.
+## Speed
 
-Use an empty output directory outside the source tree. Keep the original sources for
-debugging and rollback. Tracebacks show transformed names. The XOR decoder adds one line.
-Every string becomes a variable of the module. A compiled module declares them in C, so
-reading one is as fast as reading a literal.
-Its implementation is in [string_obfuscation/xor.py](src/pytopyx/string_obfuscation/xor.py).
+Loops with numbers and numpy elements gain the most. The table shows the time of one
+call in milliseconds. "By hand" is Cython typed by a person.
 
-Only the selected tree is processed. Imports are never followed into system or
-third-party libraries. Common virtual environments, site-packages, vendor, third_party,
-build, dist, caches and symlinks are skipped. Separate any other vendored code first.
-Other resources and tests are copied, so review the output before distributing it.
+| Task | Python | PytoPyx | By hand | Speedup |
+| --- | ---: | ---: | ---: | ---: |
+| Circle collisions | 69.9 | 0.13 | 0.13 | 560x |
+| Matrix product, 64 × 64 | 66.0 | 0.14 | 0.19 | 473x |
+| Moving 100,000 particles | 78.3 | 0.19 | 0.20 | 410x |
+| Dot product, 200,000 elements | 38.9 | 0.17 | – | 226x |
+| Moving average, 200,000 elements | 123.7 | 1.18 | – | 105x |
+| Car model, one number at a time | 22.0 | 1.58 | 1.58 | 14x |
+| A* search with `heapq` | 16.7 | 4.41 | 3.12 | 3.8x |
 
-**Run only on trusted projects.** The Windows executables use the first `python.exe`
-on `PATH` for pytest. Activate your project environment before starting PytoPyx.
-Pytest runs with your privileges in two temporary
-copies. A single input file `app.py` uses adjacent `test_app.py`, `app_test.py` and
-`conftest.py`. Select the whole project for dependencies and other tests.
-No passing baseline, failures or changed test outcomes prevent publication.
-Mismatches produce a diff. Use `--no-test` to explicitly skip execution.
-Tests cover only exercised paths. Reflection, string identity and metadata can change.
-Check compiled binaries separately after the Cython step.
+Python here runs the same loops without numpy's vectorized functions. Code that mostly
+works with objects, strings and dictionaries or calls libraries gains little or nothing.
+
+Measured on a Ryzen 5 5500 with Windows, Python 3.12 and gcc. The benchmark also checks
+that PytoPyx returns exactly what Python does. To repeat it, run `python tooling/bench.py`
+from the repository (needs numpy and a C compiler).
 
 ## Download
 
@@ -100,36 +99,6 @@ python -m pytopyx tests/samples/bench/benchmarks.py benchmarks.pyx
 Translation needs no C compiler. Installing with `[embed]` pulls in Cython and pefile.
 
 `build_inputs` may trigger a `nothing could be typed` warning. PytoPyx still writes the file and leaves that function untyped.
-
-## How does automatic type inference work?
-
-Save this function as `example.py` and run `python -m pytopyx example.py example.pyx`.
-
-```python
-def sum_indices(n):
-    total = 0.0
-    for i in range(n):
-        total += float(i)
-    return total
-```
-
-Open `example.pyx` to see the two new declarations. The example below omits the generated comments and Cython directive.
-
-```cython
-def sum_indices(n):
-    cdef double total
-    cdef Py_ssize_t i
-    total = 0.0
-    for i in range(n):
-        total += float(i)
-    return total
-```
-
-PytoPyx infers `double` for the floating-point accumulator and `Py_ssize_t`
-for the loop counter. The unannotated argument `n` stays a Python object.
-To measure any speedup, compile the module and compare its results and runtime with the original function.
-
-Type hints are not required: PytoPyx infers types from the code itself. In `.pyx` and `.pyd` builds, a `float` annotation on a function argument also turns it into a C `double`.
 
 ## Windows builds
 
@@ -210,6 +179,16 @@ Node.js, Rust and a C compiler):
 
 Flags: `-SkipFrontend`, `-SkipRust` (reuse `appkit.pyd`), `-SkipPython` (stop
 after `appkit.pyd`), `-Smoke` (also open the real window in a test).
+
+---
+
+## Python source obfuscation before Cython
+
+PytoPyx can rename internal names and mask strings in your own code before it is
+compiled. Add `--obfuscate` to `build` or `embed`, or select **Obfuscate before
+building** in the window. This makes code harder to read. It does not protect secrets.
+
+Levels, exclusions and test runs are described in [docs/obfuscation.md](docs/obfuscation.md).
 
 ---
 
@@ -497,6 +476,7 @@ PytoPyx/
 ├── demo/cloth/              # cloth simulation with OpenGL
 ├── demo/raytracer/          # ray tracer on the CPU
 ├── docs/commands.md         # all commands and flags
+├── docs/obfuscation.md      # obfuscation levels and options
 ├── docs/native-api.md       # GPAK format and native DLL C ABI
 ├── pytest.ini
 ├── pyproject.toml

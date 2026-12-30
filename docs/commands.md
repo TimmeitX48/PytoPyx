@@ -149,7 +149,7 @@ python -m pytopyx build api.py --compiler C:\w64devkit\bin\gcc.exe
 | `--prefer gcc\|cl` | preferred compiler kind when several are available (default `gcc`) |
 | `--compiler PATH` | use this exact C compiler executable instead of auto-detection |
 | `--exact` | ignore `float` annotations: behave as Python does even when an annotated value is really an int (see [Two modes](../README.md#two-modes)) |
-| `--obfuscate` | rename internal Python names and mask strings before Cython (see [obfuscation](../README.md#python-source-obfuscation-before-cython)) |
+| `--obfuscate` | rename internal Python names and mask strings before Cython (see [obfuscation](obfuscation.md)) |
 | `--no-ccache` | compile again even if the same `.py` code was built before |
 
 The `build` subcommand **auto-discovers a C compiler** on the machine:
@@ -230,7 +230,7 @@ python -m pytopyx embed run.py -o dist \
 | `--prefer gcc\|cl` | preferred compiler kind when several are available (default `gcc`) |
 | `--compiler PATH` | use this exact C compiler executable instead of auto-detection |
 | `--jobs N` | number of parallel Cython/gcc workers (default: CPU count; `1` disables parallelism) |
-| `--obfuscate` | rename internal Python names and mask strings before Cython (see [obfuscation](../README.md#python-source-obfuscation-before-cython)) |
+| `--obfuscate` | rename internal Python names and mask strings before Cython (see [obfuscation](obfuscation.md)) |
 | `--no-ccache` | disable the persistent compile cache (`%LOCALAPPDATA%\pytopyx\cc`) and rebuild every module from scratch |
 
 ### Combining flags into a real command
