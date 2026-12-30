@@ -165,7 +165,11 @@ class TestVersionAndMarkers:
         assert libsdl._satisfies(">=1,<2", "1.5")
         assert not libsdl._satisfies(">=1,<2", "2.0")
         assert libsdl._satisfies("~=3.2", "3.2.1")
-        assert not libsdl._satisfies("~=3.2", "3.9")
+        assert libsdl._satisfies("~=3.2", "3.9")
+        assert not libsdl._satisfies("~=3.2", "4.0")
+        assert not libsdl._satisfies("~=3.2", "3.1")
+        assert libsdl._satisfies("~=3.2.1", "3.2.9")
+        assert not libsdl._satisfies("~=3.2.1", "3.3")
         assert libsdl._satisfies("==1.*", "1.7")
         assert not libsdl._satisfies("==1.*", "2.0")
         assert libsdl._satisfies("!=2.0,>=2", "2.1")
@@ -205,6 +209,54 @@ class TestVersionAndMarkers:
         # exact platform beats a runnable-but-older one
         if plat == "win_amd64":
             assert libsdl._compat_score(own, own, "win32") < libsdl._compat_score(own, own, "win_amd64")
+
+
+class TestRequiresPython:
+    @pytest.fixture(autouse=True)
+    def python(self, monkeypatch):
+        """The specifiers are checked against Python 3.12.4."""
+        monkeypatch.setattr(libsdl, "_python_version", lambda: "3.12.4")
+
+    @pytest.mark.parametrize("spec", [
+        None, "", ">=3.9", ">=3.6, <4", ">=3.6,<4.0", "~=3.7", ">=3.12", "<3.13,>=3.9",
+        ">=2.7,!=3.0.*,!=3.1.*,!=3.2.*", ">=3.6.*", "<4.*", "==3.*", "==3.12.*", ">=3.6 <4"])
+    def test_accepted(self, spec):
+        assert libsdl._python_ok({"requires_python": spec})
+
+    @pytest.mark.parametrize("spec", [
+        ">=3.13", "<3.12", ">=3.7,<3.11", "~=3.11.0", "==3.1.*", "!=3.12.*", "==2.7.*", "<3"])
+    def test_refused(self, spec):
+        assert not libsdl._python_ok({"requires_python": spec})
+
+    def test_older_version_with_its_own_dependencies(self, tmp_path, libs_dir):
+        any_wheel = ("py3", "none", "any")
+        _add_pkg(tmp_path, "alpha", "1.0", deps=["olddep"], tags=any_wheel)
+        page = tmp_path / "pypi" / "alpha" / "json"
+        old = json.loads(page.read_text(encoding="utf-8"))
+        _add_pkg(tmp_path, "alpha", "2.0", deps=["newdep"], tags=any_wheel)
+        new = json.loads(page.read_text(encoding="utf-8"))
+        new["releases"]["2.0"][0]["requires_python"] = ">=3.13"
+        new["releases"].update(old["releases"])
+        page.write_text(json.dumps(new), encoding="utf-8")
+        own = page.parent / "1.0" / "json"
+        own.parent.mkdir()
+        own.write_text(json.dumps(old), encoding="utf-8")
+        for dep in ("olddep", "newdep"):
+            _add_pkg(tmp_path, dep, "1.0", tags=any_wheel)
+        libsdl.fetch(["alpha"], index=_index(tmp_path))
+        assert {d: p["version"] for d, p in libsdl.list_installed().items()} == {
+            "alpha": "1.0", "olddep": "1.0"}
+
+    def test_sdist_for_another_python_is_refused(self, tmp_path, libs_dir):
+        _add_pkg(tmp_path, "beta", "1.0", tags=("cp27", "cp27", "any"),
+                 sdist={"beta/__init__.py": b""})
+        page = tmp_path / "pypi" / "beta" / "json"
+        data = json.loads(page.read_text(encoding="utf-8"))
+        data["releases"]["1.0"][1]["requires_python"] = "<3"
+        page.write_text(json.dumps(data), encoding="utf-8")
+        with pytest.raises(libsdl.LibsError, match="no wheel or usable"):
+            libsdl.fetch(["beta"], index=_index(tmp_path))
+        assert not (libs_dir / "beta").exists()
 
 
 class TestFetch:
@@ -323,6 +375,12 @@ class TestFetch:
         assert meta["gamma"]["version"] == "2.0"
         assert (libs_dir / "gamma" / "value.txt").read_bytes() == b"new"
         assert not (libs_dir / "gamma" / "old-removed.txt").exists()
+
+    def test_folders_listed_in_a_wheel(self, tmp_path, libs_dir):
+        _add_pkg(tmp_path, "theta", "1.0", payload={
+            "theta/": b"", "theta/sub/": b"", "theta/__init__.py": b"", "theta/sub/a.py": b""})
+        libsdl.fetch(["theta"], index=_index(tmp_path))
+        assert (libs_dir / "theta" / "sub" / "a.py").is_file()
 
     def test_unpack_flattens_data_purelib(self, tmp_path, libs_dir):
         _add_pkg(

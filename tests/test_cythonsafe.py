@@ -64,7 +64,8 @@ def compiled_output(tmp_path, pyx):
     (tmp_path / "mod.pyx").write_text(pyx, encoding="utf-8")
     subprocess.run([sys.executable, "-m", "cython", "-3", "mod.pyx"], cwd=tmp_path, check=True)
     binary = tmp_path / ("mod" + sysconfig.get_config_var("EXT_SUFFIX"))
-    subprocess.run([cc, "-w", "-shared", "-fPIC", f"-I{sysconfig.get_path('include')}",
+    subprocess.run([cc, "-w", "-shared", "-fPIC", *(
+        ["-undefined", "dynamic_lookup"] if sys.platform == "darwin" else []), f"-I{sysconfig.get_path('include')}",
                     str(tmp_path / "mod.c"), "-o", str(binary), "-lm"], check=True)
     spec = importlib.util.spec_from_file_location("mod", binary)
     out = io.StringIO()

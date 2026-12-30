@@ -1,13 +1,15 @@
 from __future__ import annotations
 
+import platform
 import shutil
 import tempfile
 from pathlib import Path
 from typing import List, Optional
 
 from .discovery import (
-    LINUX,
+    MACOS,
     MODULE_SUFFIX,
+    UNIX,
     NO_COMPILER_MESSAGE,
     Compiler,
     CompilerError,
@@ -36,13 +38,13 @@ from ..proc import run_tool
 
 
 
-"""Build native extension modules (.pyd, .so on Linux) and whole packages from
+"""Build native extension modules (.pyd, .so on Linux and macOS) and whole packages from
 PytoPyx-generated Cython source, without setuptools or distutils."""
 
 def _link(compiler: Compiler, c_file: Path, out_pyd: Path) -> None:
     py = PythonEnv.detect()
-    if LINUX:
-        _compile_on_linux(compiler, c_file, out_pyd, py)
+    if UNIX:
+        _compile_on_unix(compiler, c_file, out_pyd, py)
     elif compiler.kind == "gcc":
         _compile_with_gcc(compiler, c_file, out_pyd, py)
     elif compiler.kind == "cl":
@@ -59,7 +61,7 @@ def build_pyd(
     obfuscate: bool = False,
 ) -> Path:
     """Compile *source* (.py or .pyx) into ``<out_dir>/<stem>.pyd``, on Linux
-    into a ``.so`` named as this Python expects (``<stem>.cpython-312-….so``).
+    and macOS into a ``.so`` named as this Python expects (``<stem>.cpython-312-….so``).
 
     ``exact`` ignores ``float`` annotations (see :class:`Translator`).
     ``cache`` reuses the module built earlier from the same ``.py`` code; a
@@ -140,7 +142,7 @@ def build_package(
     compiler: "Optional[Compiler]" = None,
 ) -> "List[Path]":
     """Translate and compile every ``.py`` module of a package directory into a
-    ``.pyd`` (``.so`` on Linux) each, wiring up cross-module ``cimport`` interfaces.
+    ``.pyd`` (``.so`` on Linux and macOS) each, wiring up cross-module ``cimport`` interfaces.
 
     The built modules are laid out *as a real package* under ``out_dir``
     (``out_dir/<pkgname>/<module>.pyd``), so dotted ``cimport pkg.mod`` and the
@@ -242,7 +244,7 @@ def _compile_with_gcc(
         raise CompilerError(
             f"gcc failed:\n{result.stdout}\n{result.stderr}"
         )
-def _compile_on_linux(
+def _compile_on_unix(
     compiler: Compiler, c_file: Path, out_so: Path, py: PythonEnv
 ) -> None:
     if not (py.include_dir / "Python.h").is_file():
@@ -250,8 +252,14 @@ def _compile_on_linux(
             f"no Python.h in {py.include_dir}: install the headers of Python "
             "(on Debian and Ubuntu: apt install python3-dev)"
         )
+    if MACOS:
+        # The names of Python are found in the program that loads the module.
+        # A universal Python needs the code for the processor it runs on.
+        kind = ["-bundle", "-undefined", "dynamic_lookup", "-arch", platform.machine()]
+    else:
+        kind = ["-shared", "-fPIC", "-s"]
     result = run_tool([
-        str(compiler.cc), "-shared", "-fPIC", "-s", "-O2", "-DNDEBUG",
+        str(compiler.cc), *kind, "-O2", "-DNDEBUG",
         # a * b + c must round twice, as in Python.
         "-ffp-contract=off",
         f"-I{py.include_dir}", str(c_file), "-o", str(out_so), "-lm",

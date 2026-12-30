@@ -442,29 +442,29 @@ def _satisfies(spec: str, ver: str) -> bool:
         part = part.strip().strip("()")
         if not part:
             continue
-        m = re.search(r"([<>]=?|==|!=|~=)\s*([0-9][^,;]*)", part)
+        m = re.search(r"([<>]=?|==|!=|~=)\s*([0-9][^\s,;()]*)", part)
         if not m:
             continue
         op, wanted = m.group(1), m.group(2).strip()
+        if op not in ("==", "!=") and wanted.endswith(".*"):
+            wanted = wanted[:-2]  # ">=3.6.*" of old packages
         if op == "~=":
             toks = wanted.split(".")
             if _cmp(wanted, ver) > 0:
                 return False
-            if len(toks) >= 2:
-                upper = f"{toks[0]}.{int(toks[1]) + 1}"
-            else:
-                upper = str(int(toks[0]) + 1)
-            if _cmp(upper, ver) <= 0:
+            # All but the last number is fixed: ~=3.2 is <4, ~=3.2.1 is <3.3.
+            fixed = [int(t) for t in toks[:-1] if t.isdigit()] or [int(re.match(r"\d+", toks[0])[0])]
+            if _ver_parts(ver)[1] >= (*fixed[:-1], fixed[-1] + 1):
                 return False
         elif op == "==":
             if wanted.endswith(".*"):
-                if not ver.startswith(wanted[:-2]):
+                if not f"{ver}.".startswith(wanted[:-1]):
                     return False
             elif _cmp(wanted, ver) != 0:
                 return False
         elif op == "!=":
             if wanted.endswith(".*"):
-                if ver.startswith(wanted[:-2]):
+                if f"{ver}.".startswith(wanted[:-1]):
                     return False
             elif _cmp(wanted, ver) == 0:
                 return False
@@ -482,6 +482,15 @@ def _satisfies(spec: str, ver: str) -> bool:
                     and _ver_parts(ver)[:2] == _ver_parts(wanted)[:2]):
                 return False
     return True
+
+
+def _python_version() -> str:
+    return ".".join(map(str, sys.version_info[:3]))
+
+
+def _python_ok(upload: dict) -> bool:
+    """Does the file *upload* of an index work with this Python?"""
+    return _satisfies(upload.get("requires_python") or "", _python_version())
 
 
 # ---- environment markers -------------------------------------------------
@@ -661,7 +670,7 @@ def _unpack_wheel(wheel_path: Path, root: Path, dist: str, version: str) -> tupl
             for item in names:
                 zi = zf.getinfo(item)
                 n = posixpath.normpath(item.replace("\\", "/"))
-                if not n or n.startswith("..") or posixpath.isabs(n) or n.endswith("/"):
+                if not n or n.startswith("..") or posixpath.isabs(n) or zi.is_dir():
                     continue
                 mm = re.match(r"^[^/]+\.data/(purelib|platlib|scripts|data)/(.*)$", n)
                 if mm:
@@ -725,7 +734,7 @@ def _pick_version(dist: str, info: dict, spec: str) -> "tuple[Optional[str], Opt
         if not _satisfies(spec, version):
             continue
         for u in uploads or ():
-            if u.get("packagetype") != "bdist_wheel":
+            if u.get("packagetype") != "bdist_wheel" or not _python_ok(u):
                 continue
             score = _compat_score(*_wheel_tags(u.get("filename", "")))
             if score is None:
@@ -777,7 +786,7 @@ def _install_sdist(info: dict, root: Path, dist: str, version: str) -> "list[str
     releases = info.get("releases") or {}
     uploads = releases.get(version) or []
     sdist = next(
-        iter([u for u in uploads if u.get("packagetype") == "sdist"]),
+        iter([u for u in uploads if u.get("packagetype") == "sdist" and _python_ok(u)]),
         None,
     )
     if sdist is None:
@@ -827,6 +836,19 @@ def _parse_requested(arg: str) -> "tuple[str, str]":
     if "[" in name:
         name = name.split("[", 1)[0]
     return import_to_dist(name), m.group(2).strip()
+
+
+def _metadata(index: str, dist: str, version: str, info: dict) -> dict:
+    """The metadata of *version*.  *info* describes the newest one, whose
+    dependencies may differ."""
+    meta = info.get("info") if isinstance(info.get("info"), dict) else info
+    if not meta.get("version") or _cmp(meta["version"], version) == 0:
+        return meta
+    try:
+        own = _fetch_json(index, f"{dist}/{version}").get("info")
+    except LibsError:  # a mirror without pages of single versions
+        return meta
+    return own if isinstance(own, dict) else meta
 
 
 def _requires_of(info: dict) -> "list[tuple[str, str, str]]":
@@ -920,7 +942,7 @@ def fetch(
                     if verbose:
                         _log(f"installed {dist} {sdist_version} (sdist)", on_progress=on_progress)
                     if with_deps:
-                        meta = info.get("info") if isinstance(info.get("info"), dict) else info
+                        meta = _metadata(base, dist, sdist_version, info)
                         for name, dep_spec, marker in _requires_of(meta):
                             if not env_marker(marker) or "extra" in marker:
                                 continue
@@ -965,7 +987,7 @@ def fetch(
                 tags = _wheel_tags(fe.get("filename", ""))
                 _log(f"installed {dist} {version} ({'-'.join(tags)})", on_progress=on_progress)
             if with_deps:
-                meta = info.get("info") if isinstance(info.get("info"), dict) else info
+                meta = _metadata(base, dist, version, info)
                 for name, dep_spec, marker in _requires_of(meta):
                     if not env_marker(marker):
                         continue

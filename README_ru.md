@@ -144,8 +144,8 @@ def sum_indices(n):
 Проверьте доступные компиляторы командой `python -m pytopyx compilers`.
 Готовый `pytopyx.exe` уже включает Cython и pefile.
 
-На Linux `pytopyx build` собирает `.so` через gcc или clang. Нужны заголовки Python
-(`apt install gcc python3-dev` в Debian и Ubuntu). Для `.exe` нужна Windows.
+На Linux и macOS `pytopyx build` собирает `.so` через gcc или clang. Установите их
+командой `apt install gcc python3-dev` в Debian и Ubuntu, `xcode-select --install` в macOS. Для `.exe` нужна Windows.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/TimmeitX48/PytoPyx/master/docs/window-ru-dark.png">
@@ -163,7 +163,7 @@ python -m pytopyx [ПОДКОМАНДА] [ПОЗИЦИОННЫЕ АРГУМЕН�
 | Команда | Назначение |
 |---------|------------|
 | `pytopyx in.py out.pyx` | перевести `.py` → `.pyx` с выведенными типами |
-| `pytopyx build hot.py -o build` | скомпилировать модуль в `.pyd` (на Linux в `.so`) |
+| `pytopyx build hot.py -o build` | скомпилировать модуль в `.pyd` (на Linux и macOS в `.so`) |
 | `pytopyx embed main.py -o dist` | собрать автономный `.exe` с зависимостями (Windows) |
 | `pytopyx compilers` | показать найденные компиляторы C |
 | `pytopyx install ИМЯ` | скачать библиотеки PyPI для сборок |
@@ -605,7 +605,7 @@ input.py ──ast.parse──▶ Module AST ──ModuleResolver (pass 0)──
 Они требуют `Cython` + `numpy` и автоматически пропускаются, если те
 отсутствуют.
 `tests/integration/test_stdlib.py` проверяет так же модули стандартной библиотеки.
-На Linux пропускаются тесты сборки `.exe`. Тесты, которые сравнивают собранные модули
+На Linux и macOS пропускаются тесты сборки `.exe`. Тесты, которые сравнивают собранные модули
 с Python, идут и там.
 
 CI также запускает `ruff check .` (неизвестные имена, неиспользуемые переменные),
