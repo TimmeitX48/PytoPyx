@@ -4,7 +4,7 @@
 
 - [Command shape and flags](#command-reference-how-to-form-a-command)
 - [Translator](#translator-default-command)
-- [`build`: a native module](#build--compile-to-a-native-extension-pyd-so-on-linux)
+- [`build`: a native module](#build--compile-to-a-native-extension-pyd-so-on-linux-and-macos)
 - [`embed`: a standalone program](#embed--build-a-standalone-executable)
 - [Build cache](#build-performance-a-persistent-layered-cache)
 - [Dependency collection, `install`, `libs`, `clean-temp`](#automatic-dependency-collection-on-by-default)
@@ -46,7 +46,7 @@ same translator arguments.
 | Subcommand    | Purpose                                                         |
 |---------------|-----------------------------------------------------------------|
 | *(none)*      | translate `.py` → `.pyx` with inferred type annotations         |
-| `build`       | compile a `.py`/`.pyx` into a native `.pyd` (`.so` on Linux)    |
+| `build`       | compile a `.py`/`.pyx` into a native `.pyd` (`.so` on Linux and macOS) |
 | `embed`       | build a standalone `.exe` with interpreter + deps (Windows)     |
 | `compilers` | list the C compilers that were found |
 | `install`     | download PyPI libraries into the shared libs root for builds    |
@@ -132,7 +132,7 @@ cpdef double add(double a, double b):
 
 ---
 
-## `build` — compile to a native extension (`.pyd`, `.so` on Linux)
+## `build` — compile to a native extension (`.pyd`, `.so` on Linux and macOS)
 
 ```bash
 python -m pytopyx build api.py -o build     # compiles build\api.pyd
@@ -160,9 +160,9 @@ The `build` subcommand **auto-discovers a C compiler** on the machine:
    `TDM-GCC-64`, Qt, Scoop, Chocolatey, winget, also in Downloads;
 3. **MSVC `cl.exe`** — located through `vswhere` (Visual Studio install).
 
-On Linux the order is `PYTOPYX_CC`, then `gcc`, `cc` and `clang` on `PATH`. The
+On Linux and macOS the order is `PYTOPYX_CC`, then `gcc`, `cc` and `clang` on `PATH`. The
 headers of Python are needed too: `apt install gcc python3-dev` on Debian and
-Ubuntu. The module is named as this Python expects, for example
+Ubuntu, `xcode-select --install` on macOS. The module is named as this Python expects, for example
 `api.cpython-312-x86_64-linux-gnu.so`.
 
 `python -m pytopyx compilers` lists what was found; `*` marks the default.
@@ -409,6 +409,8 @@ python -m pytopyx libs upgrade webview           # reinstall at the newest compa
   (`cp312-cp312` > `cp312-abi3` > `py3-none-any`, stable-ABI wheels of older
   CPython versions, platform bonus for `win_amd64` vs `any`), so the real
   compiled wheel is preferred over a platform-independent "metawheel".
+* Versions whose `Requires-Python` excludes this Python are skipped, so an older
+  version is installed if the newest one no longer supports it.
 * Packages that only ship an sdist (e.g. `proxy_tools`) are installed from the
   source tarball when it exposes a clear importable package directory.
 * Every `embed` build **auto-includes** the libs root (and re-collects the

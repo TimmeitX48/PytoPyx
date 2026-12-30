@@ -17,10 +17,11 @@ from ..proc import run_tool
 the owning Python installation, and provide source-naming helpers shared by
 the .pyd and the embedded-app build paths."""
 
-LINUX = sys.platform.startswith("linux")
+MACOS = sys.platform == "darwin"
+UNIX = MACOS or sys.platform.startswith("linux")
 
 # What Python calls an extension module on this system.
-MODULE_SUFFIX = (sysconfig.get_config_var("EXT_SUFFIX") or ".so") if LINUX else ".pyd"
+MODULE_SUFFIX = (sysconfig.get_config_var("EXT_SUFFIX") or ".so") if UNIX else ".pyd"
 
 
 class CompilerError(RuntimeError):
@@ -29,7 +30,7 @@ class CompilerError(RuntimeError):
 class Compiler:
     """A discovered C compiler usable for building CPython extensions."""
 
-    kind: str  # "gcc" (MinGW-w64; gcc or clang on Linux) or "cl" (MSVC)
+    kind: str  # "gcc" (MinGW-w64; gcc or clang elsewhere) or "cl" (MSVC)
     name: str
     cc: Path
 @dataclass(frozen=True)
@@ -48,7 +49,7 @@ class PythonEnv:
         major, minor = sys.version_info[:2]
         pyname = f"python{major}{minor}"
         dll = base / f"{pyname}.dll"
-        include_dir = Path(sysconfig.get_path("include")) if LINUX else base / "include"
+        include_dir = Path(sysconfig.get_path("include")) if UNIX else base / "include"
         libs_dir = base / "libs"
         # A self-hosted app (pytopyx.exe standing next to python312.dll) has a
         # bogus ``sys.base_prefix`` whenever getpath cannot locate a real
@@ -126,7 +127,13 @@ NO_COMPILER_MESSAGE = (
     "Visual Studio Build Tools (C++ workload) work too. For a compiler in "
     "another folder pass --compiler PATH or set PYTOPYX_CC."
 )
-if LINUX:
+if MACOS:
+    NO_COMPILER_MESSAGE = (
+        "no C compiler found, and PytoPyx needs one to build modules.\n"
+        "Install the command line tools of Xcode: xcode-select --install\n"
+        "For another compiler pass --compiler PATH or set PYTOPYX_CC."
+    )
+elif UNIX:
     NO_COMPILER_MESSAGE = (
         "no C compiler found, and PytoPyx needs one to build modules.\n"
         "Install gcc from the packages of your system, together with the headers "
@@ -239,9 +246,10 @@ def _scan_gcc_candidates() -> List[Path]:
         if usable and _targets_win64(exe):
             found.append(exe)
     return found
-def _scan_linux_candidates() -> List[Path]:
+def _scan_unix_candidates() -> List[Path]:
     found = (shutil.which(name) for name in ("gcc", "cc", "clang"))
-    return [Path(cc) for cc in found if cc]
+    # /usr/bin of macOS has stubs that work only once Xcode is installed.
+    return [Path(cc) for cc in found if cc and (not MACOS or _gcc_info(Path(cc))[0])]
 def _scan_msvc_cl_candidates() -> List[Path]:
     found: List[Path] = []
     try:
@@ -276,16 +284,16 @@ def compiler_from_path(path: "str | Path") -> Compiler:
     cc = Path(path)
     if cc.is_dir():
         names = ("bin/gcc.exe", "gcc.exe", "cl.exe")
-        if LINUX:
+        if UNIX:
             names = ("bin/gcc", "gcc", "bin/clang", "clang")
         for cand in (cc / name for name in names):
             if cand.is_file():
                 cc = cand
                 break
         else:
-            raise CompilerError(f"no gcc.exe or cl.exe in {cc}" if not LINUX
+            raise CompilerError(f"no gcc.exe or cl.exe in {cc}" if not UNIX
                                 else f"no gcc or clang in {cc}")
-    if LINUX:
+    if UNIX:
         return Compiler("gcc", "explicit compiler (gcc)", cc)
     kind = "gcc" if "gcc" in cc.stem or cc.stem.startswith("x86_64") else "cl"
     return Compiler(kind, f"explicit compiler ({kind})", cc)
@@ -295,7 +303,8 @@ def discover_compilers() -> List[Compiler]:
     """Return every usable C compiler found on this machine.
 
     ``PYTOPYX_CC`` comes first, then gcc (next to the exe, ``PATH``, usual
-    install folders), then MSVC.  On Linux: gcc, cc and clang on ``PATH``."""
+    install folders), then MSVC.  On Linux and macOS: gcc, cc and
+    clang on ``PATH``."""
     seen = set()
     compilers: List[Compiler] = []
 
@@ -311,8 +320,8 @@ def discover_compilers() -> List[Compiler]:
             add(compiler_from_path(explicit))
         except CompilerError:
             pass
-    if LINUX:
-        for cc in _scan_linux_candidates():
+    if UNIX:
+        for cc in _scan_unix_candidates():
             add(Compiler("gcc", f"{cc.name} {_gcc_info(cc)[1]}".rstrip(), cc))
         return compilers
     for cc in _scan_gcc_candidates():

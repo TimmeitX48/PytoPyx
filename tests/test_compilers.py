@@ -318,11 +318,8 @@ def test_timings_cover_the_whole_build(tmp_path, monkeypatch, capsys):
     assert float(seconds.group(1)) >= 2
 
 
-linux = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux only")
-
-
-@linux
-class TestLinux:
+@pytest.mark.skipif(sys.platform == "win32", reason="Linux and macOS")
+class TestUnix:
     @pytest.fixture
     def tools(self, tmp_path, monkeypatch):
         """A PATH that holds only the compilers a test adds."""
@@ -360,7 +357,7 @@ class TestLinux:
         env = dataclasses.replace(PythonEnv.detect(), include_dir=tmp_path)
         monkeypatch.setattr(pyd_build.PythonEnv, "detect", classmethod(lambda cls: env))
         compiler = pyd_build.Compiler("gcc", "gcc", Path("/usr/bin/gcc"))
-        with pytest.raises(CompilerError, match="python3-dev"):
+        with pytest.raises(CompilerError, match="no Python.h"):
             pyd_build._link(compiler, tmp_path / "m.c", tmp_path / "m.so")
 
     @pytest.mark.skipif(not _has_compiler, reason="no C compiler available")

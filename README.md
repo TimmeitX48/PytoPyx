@@ -139,8 +139,8 @@ or install Visual Studio Build Tools with the C++ workload.
 Run `python -m pytopyx compilers` to check detection.
 The prebuilt `pytopyx.exe` already includes Cython and pefile.
 
-On Linux `pytopyx build` makes a `.so` with gcc or clang. It needs the headers of Python
-(`apt install gcc python3-dev` on Debian and Ubuntu). `.exe` builds need Windows.
+On Linux and macOS `pytopyx build` makes a `.so` with gcc or clang. Install them with
+`apt install gcc python3-dev` on Debian and Ubuntu, `xcode-select --install` on macOS. `.exe` builds need Windows.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/TimmeitX48/PytoPyx/master/docs/window-en-dark.png">
@@ -158,7 +158,7 @@ python -m pytopyx [SUBCOMMAND] [POSITIONAL ARGS] [FLAGS]
 | Command | Purpose |
 |---------|---------|
 | `pytopyx in.py out.pyx` | translate `.py` → `.pyx` with inferred types |
-| `pytopyx build hot.py -o build` | compile a module to `.pyd` (`.so` on Linux) |
+| `pytopyx build hot.py -o build` | compile a module to `.pyd` (`.so` on Linux and macOS) |
 | `pytopyx embed main.py -o dist` | build a standalone `.exe` with its dependencies (Windows) |
 | `pytopyx compilers` | list the C compilers that were found |
 | `pytopyx install NAME` | download PyPI libraries for builds |
@@ -596,7 +596,7 @@ The suite covers **17+ required patterns**:
 The **integration** tests additionally run the real `cython -3` compiler over
 every generated `.pyx` to prove validity. They require `Cython` + `numpy` and
 are skipped automatically if those are missing. `tests/integration/test_stdlib.py` does
-the same with modules of the standard library. On Linux the tests that build `.exe` files
+the same with modules of the standard library. On Linux and macOS the tests that build `.exe` files
 are skipped; those that compare compiled modules with Python run there too.
 
 CI also runs `ruff check .` (undefined names, unused variables), `cargo test --workspace`

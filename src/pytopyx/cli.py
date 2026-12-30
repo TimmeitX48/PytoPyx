@@ -117,7 +117,7 @@ def build_cmd_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="pytopyx build",
         description="Compile a .py/.pyx into a native .pyd extension "
-        "(.so on Linux), auto-detecting a C compiler (gcc first, then MSVC cl).",
+        "(.so on Linux and macOS), auto-detecting a C compiler (gcc first, then MSVC cl).",
     )
     _add_version(parser)
     parser.add_argument("source", metavar="INPUT", help="input .py or .pyx file")
