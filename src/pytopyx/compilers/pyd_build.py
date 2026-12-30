@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+import platform
 import shutil
 import tempfile
 from pathlib import Path
 from typing import List, Optional
 
 from .discovery import (
+    MACOS,
+    MODULE_SUFFIX,
+    UNIX,
     NO_COMPILER_MESSAGE,
     Compiler,
     CompilerError,
@@ -34,12 +38,14 @@ from ..proc import run_tool
 
 
 
-"""Build native extension modules (.pyd) and whole packages from
+"""Build native extension modules (.pyd, .so on Linux and macOS) and whole packages from
 PytoPyx-generated Cython source, without setuptools or distutils."""
 
 def _link(compiler: Compiler, c_file: Path, out_pyd: Path) -> None:
     py = PythonEnv.detect()
-    if compiler.kind == "gcc":
+    if UNIX:
+        _compile_on_unix(compiler, c_file, out_pyd, py)
+    elif compiler.kind == "gcc":
         _compile_with_gcc(compiler, c_file, out_pyd, py)
     elif compiler.kind == "cl":
         _compile_with_msvc(compiler, c_file, out_pyd, py)
@@ -54,7 +60,8 @@ def build_pyd(
     cache: bool = True,
     obfuscate: bool = False,
 ) -> Path:
-    """Compile *source* (.py or .pyx) into ``<out_dir>/<stem>.pyd``.
+    """Compile *source* (.py or .pyx) into ``<out_dir>/<stem>.pyd``, on Linux
+    and macOS into a ``.so`` named as this Python expects (``<stem>.cpython-312-….so``).
 
     ``exact`` ignores ``float`` annotations (see :class:`Translator`).
     ``cache`` reuses the module built earlier from the same ``.py`` code; a
@@ -104,12 +111,12 @@ def build_pyd(
         )
 
     try:
-        out_pyd = out_dir / (stem + ".pyd")
+        out_pyd = out_dir / (stem + MODULE_SUFFIX)
         key = None
         if cache and kind == "py":
             py = PythonEnv.detect()
             key = _ccache_key(
-                "pyd:v1", stem, pyx.read_bytes(), _pxd_digest((work,)),
+                "pyd:v2", stem, MODULE_SUFFIX, pyx.read_bytes(), _pxd_digest((work,)),
                 repr(get_cython_version()), _compiler_fingerprint(compiler),
                 py.pyname, _c_headers_digest(py.include_dir),
             )
@@ -135,7 +142,7 @@ def build_package(
     compiler: "Optional[Compiler]" = None,
 ) -> "List[Path]":
     """Translate and compile every ``.py`` module of a package directory into a
-    ``.pyd`` each, wiring up cross-module ``cimport`` interfaces.
+    ``.pyd`` (``.so`` on Linux and macOS) each, wiring up cross-module ``cimport`` interfaces.
 
     The built modules are laid out *as a real package* under ``out_dir``
     (``out_dir/<pkgname>/<module>.pyd``), so dotted ``cimport pkg.mod`` and the
@@ -206,8 +213,10 @@ def _build_package(
     built: List[Path] = []
     for stem, (pyx, _) in translated.items():
         c_file = work / (stem + ".c")
-        _cythonize(pyx, c_file, (work,))
-        out_pyd = pkg_out / (stem + ".pyd")
+        # Under its full name Cython finds the module's own .pxd and exports what
+        # the other modules cimport.
+        _cythonize(pyx, c_file, (work,), f"{pkg_name}.{stem}")
+        out_pyd = pkg_out / (stem + MODULE_SUFFIX)
         _link(compiler, c_file, out_pyd)
         if not out_pyd.is_file():
             raise CompilerError(f"build finished but {out_pyd} was not produced")
@@ -234,6 +243,30 @@ def _compile_with_gcc(
     if result.returncode != 0:
         raise CompilerError(
             f"gcc failed:\n{result.stdout}\n{result.stderr}"
+        )
+def _compile_on_unix(
+    compiler: Compiler, c_file: Path, out_so: Path, py: PythonEnv
+) -> None:
+    if not (py.include_dir / "Python.h").is_file():
+        raise CompilerError(
+            f"no Python.h in {py.include_dir}: install the headers of Python "
+            "(on Debian and Ubuntu: apt install python3-dev)"
+        )
+    if MACOS:
+        # The names of Python are found in the program that loads the module.
+        # A universal Python needs the code for the processor it runs on.
+        kind = ["-bundle", "-undefined", "dynamic_lookup", "-arch", platform.machine()]
+    else:
+        kind = ["-shared", "-fPIC", "-s"]
+    result = run_tool([
+        str(compiler.cc), *kind, "-O2", "-DNDEBUG",
+        # a * b + c must round twice, as in Python.
+        "-ffp-contract=off",
+        f"-I{py.include_dir}", str(c_file), "-o", str(out_so), "-lm",
+    ])
+    if result.returncode != 0:
+        raise CompilerError(
+            f"{compiler.cc.name} failed:\n{result.stdout}\n{result.stderr}"
         )
 def _compile_with_msvc(
     compiler: Compiler, c_file: Path, out_pyd: Path, py: PythonEnv

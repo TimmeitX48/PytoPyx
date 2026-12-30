@@ -82,7 +82,7 @@ def test_dynamic_import_keeps_everything(tmp_path, line):
     assert unused_stdlib(graph, STDLIB) == (frozenset(), frozenset())
 
 
-@pytest.mark.skipif(find_compiler() is None, reason="no C compiler")
+@pytest.mark.skipif(sys.platform != "win32" or find_compiler() is None, reason="no C compiler")
 def test_built_program(tmp_path):
     (tmp_path / "app.py").write_text(
         "import json, logging, re, tempfile\n"

@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from pytopyx.cli import main
-from pytopyx.compilers import Compiler
+from pytopyx.compilers import NO_COMPILER_MESSAGE, Compiler
 
 ROOT = Path(__file__).parent.parent
 
@@ -276,7 +276,7 @@ def test_cli_build_no_compiler_exits_2(cli_sample, tmp_path, capsys, monkeypatch
     assert rc == 2
     captured = capsys.readouterr()
     assert "no C compiler" in captured.err
-    assert "https://github.com/skeeto/w64devkit" in captured.err
+    assert NO_COMPILER_MESSAGE in captured.err
 
 
 def test_cli_explicit_compiler_needs_no_discovery(cli_sample, tmp_path, monkeypatch):
@@ -293,7 +293,7 @@ def test_cli_compilers_lists_and_marks_default(fake_gcc_compiler, monkeypatch, c
     assert capsys.readouterr().out.startswith("* [gcc]")
     _patch_cli_build(monkeypatch, [])
     assert main(["compilers"]) == 2
-    assert "w64devkit" in capsys.readouterr().out
+    assert NO_COMPILER_MESSAGE in capsys.readouterr().out
 
 
 def test_cli_build_compiler_error_exits_1(cli_sample, fake_gcc_compiler, monkeypatch, capsys):

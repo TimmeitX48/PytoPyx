@@ -22,10 +22,11 @@ import ast
 import logging
 import re
 from pathlib import Path
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 from .backends import Backend, make_backend
 from .config import Config
+from .cythonsafe import free_sizeof
 from .generator import PyxGenerator
 from .inferencer import TypeInferencer
 from .models import Annotation
@@ -166,6 +167,7 @@ class Translator:
         # Keep the real path for resolving imports even when a build supplies
         # transformed source in memory.
         tree = self._parse(source) if source_text is None else ast.parse(source_text, str(source))
+        problems = [] if self.backend == "rust" else free_sizeof(tree)
         self._log(f"parsed {source} ({len(tree.body)} top-level statements)")
 
         self.inferencer = self._new_inferencer()
@@ -223,6 +225,8 @@ class Translator:
         if config is not None:
             self.generator.declared = set(re.findall(r"\w+", config.render_prelude() or ""))
         pyx_source = self.generator.generate(tree)
+        self.generator.unsupported += problems
+        self.generator.warnings += problems
 
         # Config-provided Cython prelude (cdef extern / cimport) goes first.
         if config is not None and config.render_prelude():

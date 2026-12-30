@@ -19,7 +19,7 @@ contract and a placeholder so the surrounding architecture is PyO3-ready.
 from __future__ import annotations
 
 import abc
-from typing import List
+from typing import List, Optional
 
 from .models import Annotation
 

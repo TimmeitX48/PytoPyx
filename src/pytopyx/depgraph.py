@@ -927,11 +927,10 @@ class DependencyGraph:
         ``.py`` files in it).  Asset/static folders are never promoted."""
         parts = name.split(".")
         base = root.joinpath(*parts)
-        if self._files.is_dir(base) and self._dir_looks_like_package(base):
-            has_module = True
-        elif self._files.is_file(base.with_suffix(".py")):
-            has_module = True
-        else:
+        if not (
+            self._files.is_dir(base) and self._dir_looks_like_package(base)
+            or self._files.is_file(base.with_suffix(".py"))
+        ):
             return False
         for i in range(1, len(parts) + 1):
             pkg_dir = root.joinpath(*parts[:i])

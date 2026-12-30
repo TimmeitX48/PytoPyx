@@ -419,13 +419,15 @@ def _cythonize(
             f"cythonize failed for {pyx.name}:\n{exc.stdout}\n{exc.stderr}"
         ) from exc
 def _check_reserved(translator, src) -> None:
-    """Fail with the name to change instead of a Cython syntax error."""
+    """Fail with the code to change instead of a Cython syntax error."""
     names = translator.generator.reserved
     if names:
         raise CompilerError(
             f"{src}: {', '.join(names)} cannot be compiled: reserved word(s) in "
             "Cython; rename the variable, parameter or attribute"
         )
+    if translator.generator.unsupported:
+        raise CompilerError(f"{src}: " + "; ".join(translator.generator.unsupported))
 
 
 def _write_pxd_deps(work: Path, pxds: dict) -> None:

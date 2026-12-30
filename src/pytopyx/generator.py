@@ -22,16 +22,19 @@ from typing import Dict, List, Optional, Set
 
 from .arrays import CASTS, SUPPORT, SUPPORT4
 from .boxing import OBJECT_MARK, Boxer
+from .cythonsafe import DefaultNames, drop_type_params
 from .libm import support as math_support
 from .models import Annotation, TypeInfo
 from .prover import (
+    CHECKS,
     _CTYPE,
     _CYTHON_TYPE_KEYWORDS,
-    MAX_EXACT,
     FastBody,
     FuncNode,
     ProvenTypes,
 )
+
+from .string_obfuscation.xor import decoded_names
 
 #: Compiler directives every generated module starts with.
 #:
@@ -112,6 +115,8 @@ class PyxGenerator:
         self.warnings: List[str] = []
         # Identifiers of the source that no Cython version accepts.
         self.reserved: List[str] = []
+        # Descriptions of syntax that no Cython version accepts.
+        self.unsupported: List[str] = []
         # .pxd interface files needed for cross-module cimport: alias -> content.
         self.pxds: Dict[str, str] = {}
         self._decls: List[str] = []
@@ -130,6 +135,9 @@ class PyxGenerator:
         self._decls = []
         self._support = self._narrow = False
         self._warn_reserved(tree)
+        self.unsupported = drop_type_params(tree)
+        self.warnings += self.unsupported
+        tree = DefaultNames().visit(tree)
         # Import plans are keyed by the identity of the original nodes.
         unknown = self._unknown_names(tree)
         plans = {
@@ -141,6 +149,7 @@ class PyxGenerator:
             tree.body[i] = self._cimport(tree.body[i], modules)
         boxer = Boxer(self.types)
         tree = boxer.visit(tree)
+        self._masked_strings(tree)
         self._functions_and_classes(tree, "")
         self._imports(tree)
         if unknown:
@@ -276,13 +285,7 @@ class PyxGenerator:
             out.append(self._line(f"cdef {_CTYPE[kind]} {cvar}{comment}"))
         if fast.tags:
             out.append(self._line(f"cdef int {', '.join(fast.tags)}"))
-        small = "type({0}) is int and -%d <= {0} <= %d" % (MAX_EXACT, MAX_EXACT)
-        tests = {
-            "float": "type({0}) is float",
-            "int": small,
-            "number": f"(type({{0}}) is float or {small})",
-        }
-        whole = " and ".join(tests.get(t, t).format(n) for n, (_, t) in fast.checks.items())
+        whole = " and ".join(CHECKS.get(t, t).format(n) for n, (_, t) in fast.checks.items())
         body = self._checked_body(fast, skip)
         if fast.twin is not None:
             test = " and ".join(t.format(n) for n, (_, t) in fast.twin.checks.items() if t)
@@ -358,6 +361,15 @@ class PyxGenerator:
                     node.module or "", node.level, self.source_path
                 )
                 node.level = 0
+
+    def _masked_strings(self, tree: ast.Module) -> None:
+        """Declare the variables of obfuscated strings in C: reading them is
+        then as fast as reading a literal, unlike a lookup in the module."""
+        for i, stmt in enumerate(tree.body):
+            names = decoded_names(stmt)
+            if names and all(self.types.module_names.get(n) == 1 for n in names):
+                tree.body.insert(i, self._line("cdef object " + ", ".join(names)))
+                return
 
     def _flatten_main_guard(self, tree: ast.Module) -> None:
         body: List[ast.stmt] = []

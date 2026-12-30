@@ -16,6 +16,7 @@ import pytest
 
 from pytopyx import PythonEnv
 from pytopyx.compilers import (
+    MODULE_SUFFIX,
     build_pyd,
     discover_compilers,
     find_compiler,
@@ -94,9 +95,10 @@ class TestDiscovery:
         with pytest.raises(CompilerError):
             compiler_from_path(tmp_path)
         (tmp_path / "bin").mkdir()
-        (tmp_path / "bin" / "gcc.exe").write_bytes(b"")
+        gcc = tmp_path / "bin" / ("gcc.exe" if sys.platform == "win32" else "gcc")
+        gcc.write_bytes(b"")
         found = compiler_from_path(tmp_path)
-        assert (found.kind, found.cc) == ("gcc", tmp_path / "bin" / "gcc.exe")
+        assert (found.kind, found.cc) == ("gcc", gcc)
 
     def test_gcc_preferred_when_available(self):
         found = find_compiler("gcc")
@@ -138,8 +140,8 @@ _has_compiler = find_compiler() is not None
 def test_build_pyd_and_import(tmp_path):
     pytest.importorskip("cython")
     source = SAMPLES / "fib.py"
-    out = build_pyd(source, tmp_path)
-    assert (tmp_path / "fib.pyd").is_file()
+    build_pyd(source, tmp_path)
+    assert (tmp_path / ("fib" + MODULE_SUFFIX)).is_file()
 
     probe = (
         "import sys; sys.path.insert(0, %r)\n"
@@ -155,7 +157,7 @@ def test_build_pyd_and_import(tmp_path):
         text=True,
     )
     assert result.returncode == 0, result.stderr
-    assert result.stdout.strip().endswith("fib.pyd")
+    assert result.stdout.strip().endswith("fib" + MODULE_SUFFIX)
 
 
 @pytest.mark.skipif(not _has_compiler, reason="no C compiler available")
@@ -184,8 +186,8 @@ def test_build_pyd_from_backup_named_source(tmp_path, suffix):
     source = tmp_path / (f"fib.py{suffix}" if suffix else "fib.py")
     source.write_text((SAMPLES / "fib.py").read_text(encoding="utf-8"), encoding="utf-8")
     out = build_pyd(source, tmp_path)
-    assert out.name == "fib.pyd", out.name
-    assert (tmp_path / "fib.pyd").is_file()
+    assert out.name == "fib" + MODULE_SUFFIX, out.name
+    assert (tmp_path / ("fib" + MODULE_SUFFIX)).is_file()
 
     probe = (
         "import sys; sys.path.insert(0, %r)\n"
@@ -199,15 +201,15 @@ def test_build_pyd_from_backup_named_source(tmp_path, suffix):
         text=True,
     )
     assert result.returncode == 0, result.stderr
-    assert result.stdout.strip().endswith("fib.pyd")
+    assert result.stdout.strip().endswith("fib" + MODULE_SUFFIX)
 
 def test_compiler_works_without_being_on_path(tmp_path, monkeypatch):
     """w64devkit that was only unpacked: gcc must still find its own ``as``."""
     from pytopyx.compilers import build_pyd
 
     gcc = next((c for c in discover_compilers() if c.kind == "gcc"), None)
-    if gcc is None:
-        pytest.skip("no gcc")
+    if gcc is None or sys.platform != "win32":
+        pytest.skip("no gcc for Windows")
     root = os.environ.get("SystemRoot", r"C:\Windows")
     monkeypatch.setenv("PATH", os.path.join(root, "System32"))
     src = tmp_path / "m.py"
@@ -232,9 +234,11 @@ def test_output_does_not_contain_the_users_folder(tmp_path, monkeypatch):
     src = home / "m.py"
     src.write_text("def f(x):\n    return x + 1\nprint(f(1))\n", encoding="utf-8")
     pyd = Path(build_pyd(src, home / "pyd", compiler=gcc))
-    exe = Path(build_embed([str(src)], str(home / "exe"), compiler=gcc,
-                           standalone=False, cache=False))
-    for built in (pyd, exe):
+    programs = [pyd]
+    if sys.platform == "win32":
+        programs.append(Path(build_embed([str(src)], str(home / "exe"), compiler=gcc,
+                                         standalone=False, cache=False)))
+    for built in programs:
         assert b"secretuser" not in built.read_bytes(), built.name
 
 
@@ -289,7 +293,8 @@ def test_build_pyd_reuses_the_same_code(tmp_path, monkeypatch):
     assert len(links) == 3
 
 
-@pytest.mark.skipif(not _has_compiler, reason="no C compiler available")
+@pytest.mark.skipif(sys.platform != "win32" or not _has_compiler,
+                    reason="no C compiler for Windows")
 def test_timings_cover_the_whole_build(tmp_path, monkeypatch, capsys):
     pytest.importorskip("cython")
     import re
@@ -311,3 +316,74 @@ def test_timings_cover_the_whole_build(tmp_path, monkeypatch, capsys):
     build_embed([src], tmp_path / "out", jobs=1, standalone=False)
     seconds = re.search(r" compile=([\d.]+)s", capsys.readouterr().out)
     assert float(seconds.group(1)) >= 2
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Linux and macOS")
+class TestUnix:
+    @pytest.fixture
+    def tools(self, tmp_path, monkeypatch):
+        """A PATH that holds only the compilers a test adds."""
+        monkeypatch.setenv("PATH", str(tmp_path))
+        monkeypatch.delenv("PYTOPYX_CC", raising=False)
+
+        def add(name):
+            path = tmp_path / name
+            path.write_text("#!/bin/sh\necho 1.2.3\n", encoding="utf-8")
+            path.chmod(0o755)
+            return path
+
+        return add
+
+    def test_compilers_on_path(self, tools):
+        assert discover_compilers() == []
+        clang = tools("clang")
+        assert find_compiler().cc == clang
+        gcc = tools("gcc")
+        assert [c.cc for c in discover_compilers()] == [gcc, clang]
+        assert find_compiler().name == "gcc 1.2.3"
+
+    def test_named_compiler_goes_first(self, tools, monkeypatch):
+        tools("gcc")
+        cc = tools("my-cc")
+        monkeypatch.setenv("PYTOPYX_CC", str(cc))
+        found = find_compiler()
+        assert (found.kind, found.cc) == ("gcc", cc)
+
+    def test_missing_headers_are_named(self, tmp_path, monkeypatch):
+        import dataclasses
+
+        from pytopyx.compilers import CompilerError, pyd_build
+
+        env = dataclasses.replace(PythonEnv.detect(), include_dir=tmp_path)
+        monkeypatch.setattr(pyd_build.PythonEnv, "detect", classmethod(lambda cls: env))
+        compiler = pyd_build.Compiler("gcc", "gcc", Path("/usr/bin/gcc"))
+        with pytest.raises(CompilerError, match="no Python.h"):
+            pyd_build._link(compiler, tmp_path / "m.c", tmp_path / "m.so")
+
+    @pytest.mark.skipif(not _has_compiler, reason="no C compiler available")
+    def test_command_builds_a_module(self, tmp_path, capsys):
+        pytest.importorskip("cython")
+        from pytopyx.cli import main
+
+        assert main(["build", str(SAMPLES / "fib.py"), "-o", str(tmp_path)]) == 0
+        assert [p.name for p in tmp_path.iterdir()] == ["fib" + MODULE_SUFFIX]
+        assert MODULE_SUFFIX.endswith(".so")
+
+
+@pytest.mark.skipif(not _has_compiler, reason="no C compiler available")
+def test_build_package_and_import(tmp_path):
+    pytest.importorskip("cython")
+    from pytopyx.compilers import build_package
+
+    pkg = tmp_path / "pkg"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "a.py").write_text("def half(x: float):\n    return x / 2\n", encoding="utf-8")
+    (pkg / "b.py").write_text(
+        "from pkg.a import half\n\ndef quarter(x: float):\n    return half(half(x))\n",
+        encoding="utf-8")
+    built = build_package(pkg, tmp_path / "out")
+    assert [p.name for p in built] == ["a" + MODULE_SUFFIX, "b" + MODULE_SUFFIX]
+    done = subprocess.run([sys.executable, "-c", "from pkg import b; print(b.quarter(10.0))"],
+                          cwd=tmp_path / "out", capture_output=True, text=True)
+    assert done.stdout.strip() == "2.5", done.stderr

@@ -123,12 +123,53 @@ class TestAliases:
 
 
 class TestVersionAndMarkers:
+    def test_versions_in_pep440_order(self):
+        order = ["1.0.dev1", "1.0a1", "1.0b2", "1.0rc1", "1.0", "1.0.post1", "1.0.post10",
+                 "1.0.1", "1.2", "1.10", "2.0rc1", "2.0", "1!0.1"]
+        assert sorted(reversed(order), key=libsdl._ver_parts) == order
+        assert libsdl._cmp("1.0", "1.0.0") == 0
+        assert libsdl._ver_parts("not a version") < libsdl._ver_parts("0.0.dev0")
+
+    def test_prerelease(self):
+        for version in ("1.0", "1.0.post1", "1.0-1", "1.0.post2+local", "2024.1"):
+            assert not libsdl._is_prerelease(version), version
+        for version in ("1.0a1", "1.0.0b2", "1.0-rc.1", "1.0.dev3", "1.0.post1.dev2"):
+            assert libsdl._is_prerelease(version), version
+
+    def test_upper_bound_excludes_its_prereleases(self):
+        assert not libsdl._satisfies("<2.0", "2.0rc1")
+        assert libsdl._satisfies("<2.0", "1.9rc1")
+        assert libsdl._satisfies("<2.0rc2", "2.0rc1")
+
+    @staticmethod
+    def _pick(*wheels):
+        releases = {}
+        for version, py, abi in wheels:
+            releases.setdefault(version, []).append({
+                "packagetype": "bdist_wheel",
+                "filename": f"foo-{version}-{py}-{abi}-any.whl"})
+        version, entry = libsdl._pick_version("foo", {"releases": releases}, None)
+        return version, entry["filename"].split("-")[2]
+
+    def test_newest_version_beats_the_better_wheel(self):
+        own = f"cp{libsdl.sys_minor()}"
+        assert self._pick(("1.0", own, own), ("2.0", own, "abi3")) == ("2.0", own)
+        assert self._pick(("1.0", own, own), ("2.0", "py3", "none")) == ("2.0", "py3")
+        assert self._pick(("2.0", "py3", "none"), ("2.0", own, own)) == ("2.0", own)
+        assert self._pick(("1.0", own, own), ("2.0rc1", own, own))[0] == "1.0"
+        assert self._pick(("1.0", own, own), ("1.0.post1", own, own))[0] == "1.0.post1"
+        assert self._pick(("1.0.1", own, own), ("1.0.post1", own, own))[0] == "1.0.1"
+
     def test_satisfies(self):
         assert libsdl._satisfies("", "3.2.1")
         assert libsdl._satisfies(">=1,<2", "1.5")
         assert not libsdl._satisfies(">=1,<2", "2.0")
         assert libsdl._satisfies("~=3.2", "3.2.1")
-        assert not libsdl._satisfies("~=3.2", "3.9")
+        assert libsdl._satisfies("~=3.2", "3.9")
+        assert not libsdl._satisfies("~=3.2", "4.0")
+        assert not libsdl._satisfies("~=3.2", "3.1")
+        assert libsdl._satisfies("~=3.2.1", "3.2.9")
+        assert not libsdl._satisfies("~=3.2.1", "3.3")
         assert libsdl._satisfies("==1.*", "1.7")
         assert not libsdl._satisfies("==1.*", "2.0")
         assert libsdl._satisfies("!=2.0,>=2", "2.1")
@@ -166,9 +207,56 @@ class TestVersionAndMarkers:
             f"cp38.{own}", "none", "win32.win_amd64"
         ) == 130
         # exact platform beats a runnable-but-older one
-        other = "win_amd64" if os.name == "nt" and plat == "win_amd64" else latin
         if plat == "win_amd64":
             assert libsdl._compat_score(own, own, "win32") < libsdl._compat_score(own, own, "win_amd64")
+
+
+class TestRequiresPython:
+    @pytest.fixture(autouse=True)
+    def python(self, monkeypatch):
+        """The specifiers are checked against Python 3.12.4."""
+        monkeypatch.setattr(libsdl, "_python_version", lambda: "3.12.4")
+
+    @pytest.mark.parametrize("spec", [
+        None, "", ">=3.9", ">=3.6, <4", ">=3.6,<4.0", "~=3.7", ">=3.12", "<3.13,>=3.9",
+        ">=2.7,!=3.0.*,!=3.1.*,!=3.2.*", ">=3.6.*", "<4.*", "==3.*", "==3.12.*", ">=3.6 <4"])
+    def test_accepted(self, spec):
+        assert libsdl._python_ok({"requires_python": spec})
+
+    @pytest.mark.parametrize("spec", [
+        ">=3.13", "<3.12", ">=3.7,<3.11", "~=3.11.0", "==3.1.*", "!=3.12.*", "==2.7.*", "<3"])
+    def test_refused(self, spec):
+        assert not libsdl._python_ok({"requires_python": spec})
+
+    def test_older_version_with_its_own_dependencies(self, tmp_path, libs_dir):
+        any_wheel = ("py3", "none", "any")
+        _add_pkg(tmp_path, "alpha", "1.0", deps=["olddep"], tags=any_wheel)
+        page = tmp_path / "pypi" / "alpha" / "json"
+        old = json.loads(page.read_text(encoding="utf-8"))
+        _add_pkg(tmp_path, "alpha", "2.0", deps=["newdep"], tags=any_wheel)
+        new = json.loads(page.read_text(encoding="utf-8"))
+        new["releases"]["2.0"][0]["requires_python"] = ">=3.13"
+        new["releases"].update(old["releases"])
+        page.write_text(json.dumps(new), encoding="utf-8")
+        own = page.parent / "1.0" / "json"
+        own.parent.mkdir()
+        own.write_text(json.dumps(old), encoding="utf-8")
+        for dep in ("olddep", "newdep"):
+            _add_pkg(tmp_path, dep, "1.0", tags=any_wheel)
+        libsdl.fetch(["alpha"], index=_index(tmp_path))
+        assert {d: p["version"] for d, p in libsdl.list_installed().items()} == {
+            "alpha": "1.0", "olddep": "1.0"}
+
+    def test_sdist_for_another_python_is_refused(self, tmp_path, libs_dir):
+        _add_pkg(tmp_path, "beta", "1.0", tags=("cp27", "cp27", "any"),
+                 sdist={"beta/__init__.py": b""})
+        page = tmp_path / "pypi" / "beta" / "json"
+        data = json.loads(page.read_text(encoding="utf-8"))
+        data["releases"]["1.0"][1]["requires_python"] = "<3"
+        page.write_text(json.dumps(data), encoding="utf-8")
+        with pytest.raises(libsdl.LibsError, match="no wheel or usable"):
+            libsdl.fetch(["beta"], index=_index(tmp_path))
+        assert not (libs_dir / "beta").exists()
 
 
 class TestFetch:
@@ -225,6 +313,31 @@ class TestFetch:
         assert "alpha" in got and "sdistpkg" in got
         assert (libs_dir / "sdistpkg" / "__init__.py").is_file()
 
+    @pytest.mark.parametrize("src", ["", "src/"])
+    def test_sdist_installs_only_the_library(self, tmp_path, libs_dir, src):
+        _add_pkg(tmp_path, "alpha", "1.0", deps=["sdistpkg"])
+        _add_pkg(
+            tmp_path, "sdistpkg", "0.1.0", tags=("cp27", "cp27", "any"),
+            sdist={
+                "setup.py": b"", "README.md": b"", "docs/conf.py": b"",
+                "tests/__init__.py": b"", "tests/test_it.py": b"",
+                f"{src}sdistpkg/__init__.py": b"",
+                f"{src}sdistpkg/tests/__init__.py": b"",
+                f"{src}sdistpkg/data.json": b"{}",
+                f"{src}_sdistpkg.py": b"",
+                f"{src}sdistpkg.egg-info/top_level.txt": b"_sdistpkg\nsdistpkg\n",
+            },
+        )
+        libsdl.fetch(["alpha"], index=_index(tmp_path))
+        installed = {
+            p.relative_to(libs_dir).as_posix() for p in libs_dir.rglob("*")
+            if p.is_file() and p.suffix in (".py", ".md", ".txt", ".json")
+        }
+        assert {f for f in installed if not f.startswith("alpha") and "/" in f or f.endswith(".py")} == {
+            "_sdistpkg.py", "sdistpkg/__init__.py", "sdistpkg/tests/__init__.py",
+            "sdistpkg/data.json", "alpha/__init__.py",
+        }
+
     def test_fetch_skips_unusable_dependency(self, tmp_path, libs_dir, capsys):
         _add_pkg(tmp_path, "alpha", "1.0", deps=["inert"])
         inert = tmp_path / "pypi" / "inert"
@@ -262,6 +375,12 @@ class TestFetch:
         assert meta["gamma"]["version"] == "2.0"
         assert (libs_dir / "gamma" / "value.txt").read_bytes() == b"new"
         assert not (libs_dir / "gamma" / "old-removed.txt").exists()
+
+    def test_folders_listed_in_a_wheel(self, tmp_path, libs_dir):
+        _add_pkg(tmp_path, "theta", "1.0", payload={
+            "theta/": b"", "theta/sub/": b"", "theta/__init__.py": b"", "theta/sub/a.py": b""})
+        libsdl.fetch(["theta"], index=_index(tmp_path))
+        assert (libs_dir / "theta" / "sub" / "a.py").is_file()
 
     def test_unpack_flattens_data_purelib(self, tmp_path, libs_dir):
         _add_pkg(
@@ -407,7 +526,7 @@ class TestEmbedAutoInclude:
     def test_installed_lib_ships_into_embed_build(self, tmp_path, libs_dir):
         from pytopyx.compilers import build_embed, find_compiler
 
-        if find_compiler() is None:
+        if sys.platform != "win32" or find_compiler() is None:
             pytest.skip("no C compiler available on this machine")
 
         (libs_dir / "mylib").mkdir(parents=True)

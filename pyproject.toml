@@ -59,3 +59,12 @@ where = ["src"]
 
 [tool.setuptools.dynamic]
 version = { attr = "pytopyx._version.__version__" }
+
+[tool.ruff]
+target-version = "py39"
+# Input of the tests: undefined names and new syntax are there on purpose.
+extend-exclude = ["tests/samples"]
+
+[tool.ruff.lint]
+# Undefined names and unused variables: mistakes, not style.
+select = ["F821", "F841"]

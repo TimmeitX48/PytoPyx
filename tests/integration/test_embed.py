@@ -24,7 +24,7 @@ from pytopyx.compilers import (
 )
 from pytopyx.compilers.embed_build import _pe_subsystem
 
-_has_compiler = find_compiler() is not None
+_has_compiler = sys.platform == "win32" and find_compiler() is not None
 _has_cython = get_cython_version() is not None
 _cython3 = _has_cython and get_cython_version() >= (3, 0, 0)
 
@@ -75,7 +75,7 @@ class TestEmbedOnefile:
     def test_default_out_dir_is_dist(self, tmp_path, monkeypatch):
         _write_embed_sample(tmp_path)
         monkeypatch.chdir(tmp_path)
-        exe = build_embed([tmp_path / "app.py", tmp_path / "lib1.py"])
+        build_embed([tmp_path / "app.py", tmp_path / "lib1.py"])
         assert (tmp_path / "dist" / "app.exe").is_file()
 
     def test_single_module(self, tmp_path):
@@ -117,7 +117,7 @@ class TestEmbedOnefile:
 
     def test_main_module_override(self, tmp_path):
         _write_embed_sample(tmp_path)
-        exe = build_embed(
+        build_embed(
             [tmp_path / "lib1.py", tmp_path / "app.py"],
             out_dir=tmp_path / "d",
             main_module="app",

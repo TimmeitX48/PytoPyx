@@ -38,7 +38,6 @@ that calculate with numpy arrays get another one, see :mod:`pytopyx.arrays`.
 from __future__ import annotations
 
 import ast
-import copy
 from typing import Dict, Iterator, List, Optional, Set, Tuple
 
 from .libm import FUNCTIONS, MAX_EXPONENT
@@ -77,6 +76,13 @@ MAX_EXACT = 2**53 - 1
 
 #: with factors below this limit ``i * width + j`` fits into 64 bits.
 SMALL = 2**31 - 1
+
+#: tests of an argument, see ``FastBody.checks``.
+CHECKS = {
+    "float": "type({0}) is float",
+    "int": f"type({{0}}) is int and {-MAX_EXACT} <= {{0}} <= {MAX_EXACT}",
+}
+CHECKS["number"] = f"(type({{0}}) is float or {CHECKS['int']})"
 
 UNKNOWN = "?"
 _CTYPE = {
@@ -156,6 +162,16 @@ def const_int(node: Optional[ast.AST]) -> Optional[int]:
     return None
 
 
+def _constant_kind(node: Optional[ast.AST]) -> Optional[str]:
+    value = const_int(node)
+    if value is not None:
+        return "index" if abs(value) <= MAX_EXACT else None
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
+        node = node.operand
+    is_float = isinstance(node, ast.Constant) and type(node.value) is float
+    return "float" if is_float else None
+
+
 def combine(a, op: ast.operator, b) -> Optional[Tuple[int, int]]:
     """Bounds of ``a op b`` for ints within the bounds *a* and *b*, None if
     the result may leave 64 bits."""
@@ -226,6 +242,35 @@ def _all_names(node: ast.AST) -> Set[str]:
     return out
 
 
+def child_nodes(node: ast.AST) -> List[ast.AST]:
+    """``ast.iter_child_nodes`` as a list, which is faster."""
+    out: List[ast.AST] = []
+    for field in node._fields:
+        value = getattr(node, field, None)
+        if isinstance(value, ast.AST):
+            out.append(value)
+        elif isinstance(value, list):
+            out += [v for v in value if isinstance(v, ast.AST)]
+    return out
+
+
+def copy_tree(node):
+    """A deep copy of a syntax tree.  What earlier passes attached to the nodes
+    is shared, not copied, and so are ``Load()`` and the operators."""
+    if isinstance(node, list):
+        return [copy_tree(n) for n in node]
+    if not isinstance(node, ast.AST) or not node._fields:
+        return node
+    new = node.__class__.__new__(node.__class__)
+    attributes = new.__dict__
+    attributes.update(node.__dict__)
+    for field in node._fields:
+        value = attributes.get(field)
+        if isinstance(value, (ast.AST, list)):
+            attributes[field] = copy_tree(value)
+    return new
+
+
 def own_nodes(
     stmts: List[ast.stmt], captured: Set[str]
 ) -> Iterator[Tuple[ast.AST, Optional[ast.AST]]]:
@@ -256,8 +301,9 @@ def own_nodes(
                 *node.bases, *(k.value for k in node.keywords), *node.decorator_list
             ]
         else:
-            children = list(ast.iter_child_nodes(node))
-        stack.extend((c, node) for c in reversed(children))
+            children = child_nodes(node)
+        children.reverse()
+        stack += [(c, node) for c in children]
 
 
 # ----------------------------------------------------------------------
@@ -496,6 +542,12 @@ class ProvenTypes:
         #: import statements that become ``cimport``: id(node) -> module names.
         self.cimports: Dict[int, List[str]] = {}
         self._facts: List[FunctionFacts] = []
+        #: id of a function of the module -> its nodes, while it is analysed.
+        self.scans: Dict[int, _Scan] = {}
+        self.heapq_names: Set[str] = set()
+        self.heapq_direct: Dict[str, str] = {}
+        #: variables bound once, to a number -> "index" or "float".
+        self.constants: Dict[str, str] = {}
 
     # -- public API -----------------------------------------------------
     def bind_resolver(self, resolver) -> "ProvenTypes":
@@ -536,6 +588,7 @@ class ProvenTypes:
         for f in self._facts:
             f.fast = _Specializer(self, f).build()
             f.fast_arrays = ArraySpecializer(self, f).build()
+        self.scans.clear()  # the tree is going to be changed
         self._publish()
         return self
 
@@ -570,15 +623,30 @@ class ProvenTypes:
                 for a in stmt.names:
                     if a.name == "math" and count.get(a.asname or "math") == 1:
                         self.math_names.add(a.asname or "math")
-            elif isinstance(stmt, ast.ImportFrom) and stmt.module == "math":
+                    if a.name == "heapq" and count.get(a.asname or "heapq") == 1:
+                        self.heapq_names.add(a.asname or "heapq")
+            elif isinstance(stmt, ast.ImportFrom) and stmt.module in ("math", "heapq"):
+                direct = self.math_direct if stmt.module == "math" else self.heapq_direct
                 for a in stmt.names:
                     if stmt.level == 0 and count.get(a.asname or a.name) == 1:
-                        self.math_direct[a.asname or a.name] = a.name
+                        direct[a.asname or a.name] = a.name
+            elif isinstance(stmt, (ast.Assign, ast.AnnAssign)):
+                targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+                kind = _constant_kind(stmt.value)
+                for t in targets:
+                    if kind and isinstance(t, ast.Name) and count.get(t.id) == 1:
+                        self.constants[t.id] = kind
         self.math_patched = any(
             isinstance(n, ast.Attribute) and not isinstance(n.ctx, ast.Load)
             and isinstance(n.value, ast.Name) and n.value.id in self.math_names
             for n in ast.walk(tree)
         )
+        if any(
+            isinstance(n, ast.Attribute) and not isinstance(n.ctx, ast.Load)
+            and isinstance(n.value, ast.Name) and n.value.id in self.heapq_names
+            for n in ast.walk(tree)
+        ):
+            self.heapq_names.clear()
         if self.cross_module and self.resolver is not None:
             self._plan_cimports(tree)
 
@@ -779,7 +847,7 @@ class ProvenTypes:
         facts = FunctionFacts(node, qual)
         facts.shadow = set(outer)
         facts.is_nested = nested
-        prover = _FunctionProver(self, facts)
+        prover = _FunctionProver(self, facts, original=True)
         if cls is not None and node.args.args:
             info = cls._ptp_class
             if info.eligible:
@@ -825,10 +893,13 @@ class ProvenTypes:
             self.scopes[f.qual] = f.infos
             for fast in f.all_bodies:
                 cvars = {c for c, _ in fast.checks.values()}
+                params = {a.arg for a in _args_of(f.node)}
+                constants = {c for n, (c, _) in fast.checks.items() if n not in params}
                 fast.facts.infos = {
                     n: TypeInfo(
                         _CTYPE[k],
-                        "argument, checked on entry" if n in cvars else _REASON[k],
+                        "module variable, checked on entry" if n in constants
+                        else "argument, checked on entry" if n in cvars else _REASON[k],
                         kind="var",
                     )
                     for n, k in fast.facts.kinds.items()
@@ -837,6 +908,22 @@ class ProvenTypes:
     def is_builtin(self, name: str) -> bool:
         """Does a module-level lookup of *name* certainly find the builtin?"""
         return not (self.star_import or name in self.module_names)
+
+
+class _Scan:
+    """The nodes of a function, see :func:`own_nodes`."""
+
+    def __init__(self, func: ast.AST) -> None:
+        self.captured: Set[str] = set()
+        self.nodes = list(own_nodes(func.body, self.captured))
+        self.parent = {id(n): p for n, p in self.nodes}
+        self.has_closure = any(
+            isinstance(n, (*FuncNode, ast.Lambda, ast.GeneratorExp, ast.ClassDef))
+            for n, _ in self.nodes
+        )
+        self.is_generator = any(
+            isinstance(n, (ast.Yield, ast.YieldFrom)) for n, _ in self.nodes
+        )
 
 
 class _FunctionProver:
@@ -848,6 +935,7 @@ class _FunctionProver:
         facts: FunctionFacts,
         checked: Optional[Dict[str, str]] = None,
         exact: Optional[Dict[str, str]] = None,
+        original: bool = False,
     ) -> None:
         self.owner = owner
         self.facts = facts
@@ -866,16 +954,16 @@ class _FunctionProver:
         #: checked int arguments are not further from zero than this.
         self.limit = MAX_EXACT
         self.node = facts.node
-        self.captured: Set[str] = set()
-        self.nodes = list(own_nodes(self.node.body, self.captured))
-        self.parent = {id(n): p for n, p in self.nodes}
-        self.has_closure = any(
-            isinstance(n, (*FuncNode, ast.Lambda, ast.GeneratorExp, ast.ClassDef))
-            for n, _ in self.nodes
-        )
-        self.is_generator = any(
-            isinstance(n, (ast.Yield, ast.YieldFrom)) for n, _ in self.nodes
-        )
+        scan = owner.scans.get(id(self.node))
+        if scan is None:
+            scan = _Scan(self.node)
+            if original:
+                owner.scans[id(self.node)] = scan
+        self.captured = scan.captured
+        self.nodes = scan.nodes
+        self.parent = scan.parent
+        self.has_closure = scan.has_closure
+        self.is_generator = scan.is_generator
         #: name -> list of value expressions; None marks an opaque binding.
         self.bindings: Dict[str, List[Optional[ast.AST]]] = {}
         self.range_args: Set[str] = set()
@@ -939,7 +1027,7 @@ class _FunctionProver:
     # -- driver -------------------------------------------------------------
     def prove(self) -> None:
         self._collect()
-        facts, owner = self.facts, self.owner
+        facts = self.facts
         params = {a.arg for a in _args_of(self.node)}
         local = params | set(self.bindings)
         facts.shadow |= local
@@ -1762,7 +1850,7 @@ class _Specializer:
         self.owner = owner
         self.facts = facts
         self.node = facts.node
-        self.base = _FunctionProver(owner, facts)
+        self.base = _FunctionProver(owner, facts, original=True)
 
     def _possible(self) -> bool:
         node, facts, base = self.node, self.facts, self.base
@@ -1859,7 +1947,7 @@ class _Specializer:
         rebound = {n for n in wanted if n in self.base.bindings}
 
         # First with every use taken from the C variable, ...
-        trial = copy.deepcopy(self.node)
+        trial = copy_tree(self.node)
         _Rename(cname).visit(ast.Module(trial.body, []))
         prover = self._prove(trial, wanted, cname, {})
         useless = {n for n in wanted if cname[n] not in prover.facts.kinds}
@@ -1879,7 +1967,7 @@ class _Specializer:
             return None, prover, useless
 
         # ... then with the original object wherever an object is needed.
-        body = copy.deepcopy(self.node)
+        body = copy_tree(self.node)
         only: Set[int] = set()
         order = _FunctionProver(self.owner, FunctionFacts(body, self.facts.qual))
         for name in wanted:
@@ -1976,7 +2064,8 @@ class _Specializer:
                 and (isinstance(n, ast.BinOp) or p._c_function(n)) and p._is_c(n)
             )
 
-        base = _FunctionProver(self.owner, FunctionFacts(self.node, self.facts.qual))
+        base = _FunctionProver(
+            self.owner, FunctionFacts(self.node, self.facts.qual), original=True)
         base.facts.shadow = set(self.facts.shadow)
         base.prove()
         loops = any(isinstance(n, (ast.For, ast.While)) for n, _ in prover.nodes)

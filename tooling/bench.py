@@ -4,6 +4,8 @@
     python tooling/bench.py                      CPython, PytoPyx, typed by hand
     python tooling/bench.py --old ../PytoPyx-old also another PytoPyx checkout
     python tooling/bench.py --csv results.csv    also write the table to a file
+    python tooling/bench.py --old DIR --max-slowdown 1.4
+                                                 fail if a task got slower than that
 
 Every call gets fresh copies of the same inputs; copying is not measured.  The
 variants run in random order, the table shows medians in milliseconds.  The
@@ -61,7 +63,10 @@ def build(pyx: Path, out: Path):
     binary = out / (pyx.stem + sysconfig.get_config_var("EXT_SUFFIX"))
     subprocess.run([sys.executable, "-m", "cython", "-3", str(pyx), "-o", str(c_file)], check=True)
     subprocess.run(
-        [os.environ.get("CC", "cc"), "-shared", "-fPIC", "-O2", "-DNDEBUG", "-ffp-contract=off",
+        [os.environ.get("CC", "cc"),
+         *(["-bundle", "-undefined", "dynamic_lookup"] if sys.platform == "darwin"
+           else ["-shared", "-fPIC"]),
+         "-O2", "-DNDEBUG", "-ffp-contract=off",
          f"-I{sysconfig.get_path('include')}", str(c_file), "-o", str(binary), "-lm"],
         check=True,
     )
@@ -128,15 +133,46 @@ def same(a, b, exact: bool) -> bool:
     return a == b
 
 
+def measure(funcs, call, rounds: int, order: random.Random, task: str) -> "dict[str, float]":
+    """Median time of every variant in milliseconds."""
+    expected, _ = run(funcs["python"], call)
+    times = {n: [] for n in funcs}
+    for _ in range(rounds):
+        for n in order.sample(list(funcs), len(funcs)):
+            got, ms = run(funcs[n], call)
+            if not same(got, expected, exact=n != "manual"):
+                raise SystemExit(f"error: {task}: {n} differs from CPython")
+            times[n].append(ms)
+    return {n: statistics.median(t) for n, t in times.items()}
+
+
+def slowdown(medians, limit: float, again) -> float:
+    """How many times slower than the old version a task is.
+
+    Other programs disturb a measurement, so one above *limit* counts only if
+    it is confirmed by two more, which *again* makes."""
+    worst = medians["pytopyx"] / medians["old"]
+    for _ in range(2):
+        if worst <= limit:
+            break
+        medians = again()
+        worst = min(worst, medians["pytopyx"] / medians["old"])
+    return worst
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--rounds", type=int, default=11, help="calls per variant (default: 11)")
     parser.add_argument("--old", type=Path, metavar="DIR", help="PytoPyx checkout to compare with")
+    parser.add_argument("--max-slowdown", type=float, metavar="N",
+                        help="exit with 1 if a task takes N times as long as with --old")
     parser.add_argument("--csv", type=Path, metavar="FILE", help="write the table to FILE")
     args = parser.parse_args()
     if args.rounds < 1:
         parser.error("--rounds must be at least 1")
+    if args.max_slowdown is not None and not args.old:
+        parser.error("--max-slowdown needs --old")
     if args.old and not (args.old / "src" / "pytopyx").is_dir():
         parser.error(f"no PytoPyx checkout in {args.old}")
     if sys.platform == "win32" and find_compiler() is None:
@@ -145,6 +181,7 @@ def main() -> int:
     names = ["python", "pytopyx", "manual"] + (["old"] if args.old else [])
     rows = [["task", *names, "python/pytopyx", *(["old/pytopyx"] if args.old else [])]]
     order = random.Random(17)
+    slower = []
     # Windows keeps loaded modules locked until the program ends.
     work = tempfile.TemporaryDirectory(
         prefix="pytopyx-bench-",
@@ -156,26 +193,26 @@ def main() -> int:
         print(" ".join(f"{h:>15}" for h in rows[0]))
         for name, tasks in inputs(originals["benchmarks"]).items():
             variants = {"python": originals[name], "manual": manual}
+            code = {}
             for key, checkout in (("pytopyx", REPO), ("old", args.old)):
                 if checkout:
                     pyx = translate(SAMPLES / f"{name}.py", checkout, tmp / key / "pyx")
+                    code[key] = pyx.read_text(encoding="utf-8")
                     variants[key] = build(pyx, tmp / key)
+            check = args.max_slowdown is not None and code["pytopyx"] != code["old"]
             for task, call in tasks.items():
                 funcs = {n: getattr(variants[n], task) for n in names if hasattr(variants[n], task)}
-                expected, _ = run(funcs["python"], call)
-                times = {n: [] for n in funcs}
-                for _ in range(args.rounds):
-                    for n in order.sample(list(funcs), len(funcs)):
-                        got, ms = run(funcs[n], call)
-                        if not same(got, expected, exact=n != "manual"):
-                            raise SystemExit(f"error: {task}: {n} differs from CPython")
-                        times[n].append(ms)
-                medians = {n: statistics.median(t) for n, t in times.items()}
+                medians = measure(funcs, call, args.rounds, order, task)
                 row = [task, *(f"{medians[n]:.3f}" if n in medians else "" for n in names)]
                 row += [f"{medians[n] / medians['pytopyx']:.2f}" for n in ("python", "old")
                         if n in medians]
                 rows.append(row)
                 print(" ".join(f"{c:>15}" for c in row), flush=True)
+                if check:
+                    ratio = slowdown(medians, args.max_slowdown, lambda: measure(
+                        funcs, call, 3 * args.rounds, order, task))
+                    if ratio > args.max_slowdown:
+                        slower.append(f"{task} takes {ratio:.2f} times as long as before")
     finally:
         try:
             work.cleanup()
@@ -184,7 +221,9 @@ def main() -> int:
     if args.csv:
         with args.csv.open("w", newline="", encoding="utf-8") as f:
             csv.writer(f, lineterminator="\n").writerows(rows)
-    return 0
+    for line in slower:
+        print(f"error: {line}", file=sys.stderr)
+    return 1 if slower else 0
 
 
 if __name__ == "__main__":
