@@ -6,7 +6,7 @@ PytoPyx turns a Python file (`.py`) into editable Cython source (`.pyx`).
 It walks the Python abstract syntax tree (AST) to infer types and insert
 Cython declarations. You can review and adjust the generated code before compiling it.
 
-![Lunar Silk demo: cloth physics compiled by PytoPyx](docs/cloth.gif)
+![Lunar Silk demo: cloth physics compiled by PytoPyx](https://raw.githubusercontent.com/TimmeitX48/PytoPyx/master/docs/cloth.gif)
 
 The physics of this [cloth demo](demo/cloth/README.md) is Python compiled by PytoPyx: a step takes 1.3 ms instead of 345 ms.
 

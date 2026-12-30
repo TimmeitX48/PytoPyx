@@ -5,7 +5,7 @@ Two programs, because Windows opens a console for one kind of exe and does not
 let a terminal wait for the other.
 
 With ``PYTOPYX_SIGN`` set both are signed.  It holds the certificate as options
-of signtool: ``/sha1 THUMBPRINT`` or ``/f cert.pfx /p PASSWORD``.
+of signtool: ``/sha1 THUMBPRINT``.  Other programs can see them, so no passwords.
 """
 
 import os

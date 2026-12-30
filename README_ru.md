@@ -6,7 +6,7 @@ PytoPyx анализирует синтаксическое дерево Python 
 редактируемый исходник Cython (`.pyx`). Можно проверить, какие типы инструмент
 вывел автоматически, и изменить код перед компиляцией.
 
-![Демо Lunar Silk: физика ткани, собранная через PytoPyx](docs/cloth.gif)
+![Демо Lunar Silk: физика ткани, собранная через PytoPyx](https://raw.githubusercontent.com/TimmeitX48/PytoPyx/master/docs/cloth.gif)
 
 Физика этой [ткани](demo/cloth/README.md) написана на Python и собрана через PytoPyx: шаг занимает 1,3 мс вместо 345 мс.
 
