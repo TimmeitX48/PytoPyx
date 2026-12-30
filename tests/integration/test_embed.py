@@ -544,23 +544,12 @@ def test_code_among_the_data_goes_into_the_exe(tmp_path):
 @pytest.mark.skipif(
     sys.platform != "win32" or not (_has_compiler and _cython3), reason="Windows build")
 def test_windowed_program_shows_its_error(tmp_path):
-    import ctypes
-    import time
+    from ..desktop import HiddenDesktop
 
     (tmp_path / "boom.py").write_text("raise ValueError('no such level')\n")
     exe = build_embed([tmp_path / "boom.py"], tmp_path / "d", windowed=True,
                       exe_name="ptp-error-test")
-    run = subprocess.Popen([str(exe)], creationflags=subprocess.DETACHED_PROCESS)
-    user32 = ctypes.WinDLL("user32")
-    user32.FindWindowW.restype = ctypes.c_void_p
-    try:
-        for _ in range(100):
-            window = user32.FindWindowW("#32770", "ptp-error-test")
-            if window:
-                break
-            time.sleep(0.1)
-        assert window, run.poll()
-        user32.PostMessageW(ctypes.c_void_p(window), 0x10, None, None)
-        assert run.wait(20) == 1
-    finally:
-        run.kill()
+    with HiddenDesktop("ptp-error-test") as desktop:
+        desktop.start([str(exe)])
+        assert desktop.close_window("ptp-error-test", kind="#32770"), desktop.wait(0)
+        assert desktop.wait(20) == 1
