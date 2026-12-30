@@ -88,20 +88,44 @@ pip install pytopyx
 
 ## Быстрый старт
 
-Используйте Python 3.9+ и активируйте виртуальное окружение. Последняя команда
-создаст `benchmarks.pyx` в корне проекта из [готового примера](tests/samples/bench/benchmarks.py).
+Нужен Python 3.9+, а для сборки модулей ещё и компилятор C (см. [Сборка для Windows](#сборка-для-windows)).
 
 ```bash
-git clone https://github.com/TimmeitX48/PytoPyx.git
-cd PytoPyx
-python -m pip install -e ".[embed]"
-python -m pytopyx tests/samples/bench/benchmarks.py benchmarks.pyx
+pip install pytopyx
 ```
 
-Для перевода в `.pyx` компилятор C не нужен. При установке с опцией `[embed]`
-pip установит Cython и pefile.
+Сохраните медленную функцию в `words.py`:
 
-Предупреждение `nothing could be typed` для `build_inputs` означает, что PytoPyx оставил эту функцию без аннотаций. Файл при этом создаётся.
+```python
+def count_words(text):
+    words = 0
+    prev = " "
+    for ch in text:
+        if ch.isalpha() and not prev.isalpha():
+            words += 1
+        prev = ch
+    return words
+```
+
+Соберите её. Рядом с `words.py` появится модуль `words.pyd` (на Linux и macOS `.so`):
+
+```bash
+pytopyx build words.py -o .
+```
+
+Импортируйте его как раньше. Если в папке есть и собранный модуль, и `words.py`, Python берёт собранный:
+
+```python
+import words
+
+print(words.__file__)  # заканчивается на .pyd или .so
+print(words.count_words("The quick brown fox"))
+```
+
+После изменения `words.py` соберите модуль заново. Чтобы вернуться к обычному Python, удалите собранный модуль.
+
+Чтобы посмотреть выведенные типы или изменить код Cython, выполните `pytopyx words.py words.pyx`. Компилятор C для этого не нужен.
+Предупреждение `nothing could be typed` означает, что функция осталась без типов C. Она всё равно работает.
 
 ## Сборка для Windows
 

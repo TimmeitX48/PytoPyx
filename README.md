@@ -87,19 +87,44 @@ pip install pytopyx
 
 ## Quick start
 
-Use Python 3.9+ with a virtual environment activated. The last command translates
-a [sample from this repository](tests/samples/bench/benchmarks.py) into `benchmarks.pyx` in the project root.
+You need Python 3.9+ and, to build modules, a C compiler (see [Windows builds](#windows-builds)).
 
 ```bash
-git clone https://github.com/TimmeitX48/PytoPyx.git
-cd PytoPyx
-python -m pip install -e ".[embed]"
-python -m pytopyx tests/samples/bench/benchmarks.py benchmarks.pyx
+pip install pytopyx
 ```
 
-Translation needs no C compiler. Installing with `[embed]` pulls in Cython and pefile.
+Save a slow function as `words.py`:
 
-`build_inputs` may trigger a `nothing could be typed` warning. PytoPyx still writes the file and leaves that function untyped.
+```python
+def count_words(text):
+    words = 0
+    prev = " "
+    for ch in text:
+        if ch.isalpha() and not prev.isalpha():
+            words += 1
+        prev = ch
+    return words
+```
+
+Build it. The module `words.pyd` (`.so` on Linux and macOS) appears next to `words.py`:
+
+```bash
+pytopyx build words.py -o .
+```
+
+Import it as before. Python prefers the compiled module to `words.py` in the same folder:
+
+```python
+import words
+
+print(words.__file__)  # ends with .pyd or .so
+print(words.count_words("The quick brown fox"))
+```
+
+After changing `words.py`, build it again. Delete the compiled module to go back to plain Python.
+
+To see the inferred types or edit the Cython code, run `pytopyx words.py words.pyx`. This needs no C compiler.
+A `nothing could be typed` warning means that a function was left without C types. It still works.
 
 ## Windows builds
 
