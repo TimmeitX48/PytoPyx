@@ -1,6 +1,6 @@
 # PytoPyx
 
-PytoPyx converts Python to Cython. It infers types from your code, writes an editable `.pyx` file and can build a `.pyd` module, a standalone `.exe` or an installer on Windows.
+PytoPyx converts Python to Cython. It infers types from your code, writes an editable `.pyx` file and can build an extension module, or a standalone `.exe` or an installer on Windows.
 
 [Website](https://timmeitx48.github.io/) | [Documentation](https://github.com/TimmeitX48/PytoPyx#readme) | [FAQ](https://timmeitx48.github.io/faq/)
 
@@ -11,6 +11,38 @@ pip install pytopyx
 ```
 
 There is also a version with a window that needs no Python: [download it from GitHub](https://github.com/TimmeitX48/PytoPyx/releases/latest).
+
+## Speed up a module
+
+Save a slow function as `words.py`:
+
+```python
+def count_words(text):
+    words = 0
+    prev = " "
+    for ch in text:
+        if ch.isalpha() and not prev.isalpha():
+            words += 1
+        prev = ch
+    return words
+```
+
+Build it. The module `words.pyd` (`.so` on Linux and macOS) appears next to `words.py`:
+
+```bash
+pytopyx build words.py -o .
+```
+
+Import it as before. Python prefers the compiled module to `words.py` in the same folder:
+
+```python
+import words
+
+print(words.__file__)  # ends with .pyd or .so
+print(words.count_words("The quick brown fox"))
+```
+
+After changing `words.py`, build it again. Delete the compiled module to go back to plain Python.
 
 ## Convert Python to Cython
 
@@ -46,7 +78,7 @@ Type hints are not required. Compiled, this function runs about 70 times faster 
 
 | Result | Command |
 | --- | --- |
-| Extension module (`.pyd`) | `pytopyx build example.py` |
+| Extension module (`.pyd`, `.so` on Linux and macOS) | `pytopyx build example.py` |
 | Folder with an `.exe` that runs without Python | `pytopyx embed main.py` |
 | The same without a console window | `pytopyx embed main.py --windowed` |
 | Installer | `pytopyx embed main.py --mode setup` |
@@ -56,7 +88,8 @@ Guides: [Python to exe](https://timmeitx48.github.io/python-to-exe/), [.py to .p
 ## Requirements
 
 - Creating a `.pyx` file needs only Python.
-- `.pyd` and `.exe` builds need 64-bit Windows and a C compiler. Unpack [w64devkit](https://github.com/skeeto/w64devkit/releases/latest) to `C:\w64devkit`, or install Visual Studio Build Tools with C++. `pytopyx compilers` shows what was found.
+- Extension modules need a C compiler: gcc or clang on Linux and macOS. `.exe` builds need 64-bit Windows.
+- On Windows, unpack [w64devkit](https://github.com/skeeto/w64devkit/releases/latest) to `C:\w64devkit`, or install Visual Studio Build Tools with C++. `pytopyx compilers` shows what was found.
 - Installers need [Inno Setup](https://jrsoftware.org/isinfo.php): set `PYTOPYX_ISCC` to the path of `ISCC.exe`. Encrypted resources (`--pack-assets`) need extra DLLs. The GitHub download already includes both.
 
 MIT license.
