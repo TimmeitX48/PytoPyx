@@ -2182,12 +2182,6 @@ class _Specializer:
     def _guess(self, param: ast.arg) -> Optional[str]:
         """What an argument is, judging by how it is used."""
         base = self.base
-        calculated = False
-        for n in base._loads(param.arg):
-            p = base.parent.get(id(n))
-            calculated |= isinstance(
-                p, (ast.BinOp, ast.UnaryOp, ast.Compare, ast.AugAssign)
-            ) or base._c_function(p) is not None
         if any(v is None for v in base.bindings.get(param.arg, ())):
             return None
         if (
@@ -2195,7 +2189,26 @@ class _Specializer:
             or self._is_index(param.arg, set()) or self._has_bits(param.arg)
         ):
             return "long" if param.arg in base.bindings else "index"
-        return "float" if calculated else None
+        if self.owner._is_float_annotation(param.annotation):
+            return "float"
+        return "float" if self._calculated(param.arg, set()) else None
+
+    def _calculated(self, name: str, seen: Set[str]) -> bool:
+        """Is *name*, or a variable that gets its value, calculated with?"""
+        base = self.base
+        seen.add(name)
+        for n in base._loads(name):
+            p = base.parent.get(id(n))
+            if isinstance(
+                p, (ast.BinOp, ast.UnaryOp, ast.Compare, ast.AugAssign)
+            ) or base._c_function(p) is not None:
+                return True
+            if isinstance(p, ast.Assign) and any(
+                isinstance(t, ast.Name) and t.id not in seen and self._calculated(t.id, seen)
+                for t in p.targets
+            ):
+                return True
+        return False
 
     def _has_bits(self, name: str) -> bool:
         """Is *name* an operand of a bit operation?"""
@@ -2258,17 +2271,15 @@ class _Specializer:
         if useless:
             return None, prover, useless
         in_c = {}
-        number = set()
         for name in wanted:
             uses = list(prover._loads(cname[name]))
             in_c[name] = [prover.in_c(u) for u in uses]
             if name not in rebound and not any(in_c[name]):
                 useless.add(name)
-            if wanted[name] == "float" and name not in rebound:
-                if all(self._same_for_int(prover, u) for u in uses):
-                    number.add(name)
         if useless:
             return None, prover, useless
+        number = self._ints_too(prover, {
+            n: cname[n] for n, k in wanted.items() if k == "float" and n not in rebound})
 
         # ... then with the original object wherever an object is needed.
         body = copy_tree(self.node)
@@ -2360,15 +2371,60 @@ class _Specializer:
         facts.typed_args = {}
         return prover
 
+    def _ints_too(self, prover: _FunctionProver, args: Dict[str, str]) -> Set[str]:
+        """Which of the float arguments *args* (with their C names) may be given
+        as ints, even all at once, with the same result."""
+        def fine(name: str, others: List[str]) -> bool:
+            ints = self._given(prover, others)
+            return all(
+                self._int_stays_out(prover, n, ints) for n in self._given(prover, [name]))
+
+        # Of ``x - y`` only one may be an int: two of them give an int.
+        names = [n for n, c in args.items() if fine(c, [c])]
+        while True:
+            bad = next((n for n in names if not fine(args[n], [args[m] for m in names])), None)
+            if bad is None:
+                return set(names)
+            names.remove(bad)
+
     @staticmethod
-    def _same_for_int(prover: _FunctionProver, use: ast.Name) -> bool:
-        """Does the use give the same result if an int was made a float?"""
+    def _given(prover: _FunctionProver, names: List[str]) -> Set[str]:
+        """*names* and the variables their values are assigned to: ``h = height``."""
+        found, left = set(), list(names)
+        while left:
+            name = left.pop()
+            if name in found:
+                continue
+            found.add(name)
+            for use in prover._loads(name):
+                p = prover.parent.get(id(use))
+                if isinstance(p, ast.Assign) and p.value is use:
+                    left += [t.id for t in p.targets if isinstance(t, ast.Name)]
+        return found
+
+    def _int_stays_out(self, prover: _FunctionProver, name: str, ints: Set[str]) -> bool:
+        """Is *name* only used where an int gives the same as a float?"""
+        return prover.env.get(name) == "float" and all(
+            self._same_for_int(prover, u, ints) for u in prover._loads(name)
+        ) and all(
+            isinstance(n.op, (ast.Add, ast.Sub, ast.Mult, ast.Div))
+            and prover.kind(n.value) == "float" and getattr(n.value, "id", None) not in ints
+            for n, _ in prover.nodes
+            if isinstance(n, ast.AugAssign) and getattr(n.target, "id", None) == name
+        )
+
+    def _same_for_int(self, prover: _FunctionProver, use: ast.Name, ints: Set[str]) -> bool:
+        """Does the use give the same result if an int was made a float? All
+        variables of *ints* may be ints."""
         p = prover.parent.get(id(use))
+        if isinstance(p, ast.Assign) and p.value is use:
+            return all(isinstance(t, ast.Name) for t in p.targets)
         if isinstance(p, ast.BinOp):
             other = p.right if p.left is use else p.left
             return (
                 isinstance(p.op, (ast.Add, ast.Sub, ast.Mult, ast.Div))
                 and prover._is_c(other) and prover.kind(other) == "float"
+                and getattr(other, "id", None) not in ints
                 and not any(
                     isinstance(n, ast.Name) and n.id == use.id for n in ast.walk(other)
                 )
@@ -2376,7 +2432,7 @@ class _Specializer:
         if isinstance(p, ast.Compare) or prover._c_function(p):
             return prover.in_c(use)
         if isinstance(p, ast.AugAssign):
-            return prover.in_c(use)
+            return prover.in_c(use) and getattr(p.target, "id", None) not in ints
         return False
 
     def _pays_off(self, fast: FastBody, prover: _FunctionProver) -> bool:

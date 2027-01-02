@@ -301,7 +301,9 @@ if type(size) is int and -9007199254740991 <= size <= 9007199254740991:
 ...      # the ordinary variant for any other arguments
 ```
 
-The result is the same as in Python for all arguments. There is no second body
+The result is the same as in Python for all arguments. An int given for a float may
+also take the fast variant, unless it could change the result: `x - y` of two ints is an
+int, so one of them has to be a float. There is no second body
 for generators, for functions that contain other functions, `lambda` or
 `locals()`, and where it would gain nothing.
 
@@ -416,7 +418,7 @@ PytoPyx in `DIR`.
 
 | | default (`pytopyx x.py`, `build`) | `--exact` and always in `embed` |
 |---|---|---|
-| `x: float` | a promise: becomes a C `double` | ignored, as in Python |
+| `x: float` | a promise: becomes a C `double` | no promise, only a hint what to check on entry |
 | result | equal for callers that keep the promise | the same as in Python |
 
 Measured (gcc, Python 3.12), no annotations needed: a sum of floats in a loop

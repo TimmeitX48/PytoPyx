@@ -1080,7 +1080,6 @@ class ArraySpecializer(_Specializer):
             return bad
         in_c: Dict[int, bool] = {}
         written: Set[str] = set()
-        number: Set[str] = set()
         reads: Set[str] = set()
         for name in (*cname, *views):
             uses = list(prover._loads(cname.get(name, name)))
@@ -1098,13 +1097,11 @@ class ArraySpecializer(_Specializer):
             if name in wanted and name not in rebound:
                 if not any(in_c[u._pid] for u in uses):
                     useless.add(name)
-                if wanted[name] == "float" and all(
-                    self._same_for_int(prover, u) for u in uses
-                ):
-                    number.add(name)
         useless |= {n for n in arrays if n not in reads}
         if useless:
             return useless
+        number = self._ints_too(prover, {
+            n: cname[n] for n, k in wanted.items() if k == "float" and n not in rebound})
         # ``p[i]`` was read as a row, so ``i`` must not be a slice.
         for pid in rows:
             sub = nodes.get(pid)
@@ -1261,8 +1258,7 @@ class ArraySpecializer(_Specializer):
                             ))
                 stmts[:] = out
 
-    @staticmethod
-    def _same_for_int(prover, use: ast.Name) -> bool:
+    def _same_for_int(self, prover, use: ast.Name, ints: Set[str]) -> bool:
         p = prover.parent.get(id(use))
         if isinstance(p, ast.BinOp) and isinstance(p.op, (ast.Add, ast.Sub, ast.Mult, ast.Div)):
             other = p.right if p.left is use else p.left
@@ -1274,7 +1270,7 @@ class ArraySpecializer(_Specializer):
             "float", "npf", "npf4", "real", "real4"
         ):
             return False  # an int stays an int there
-        return _Specializer._same_for_int(prover, use)
+        return super()._same_for_int(prover, use, ints)
 
 
 class _Lower:

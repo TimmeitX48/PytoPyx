@@ -90,7 +90,7 @@ python -m pytopyx input.py output.pyx --config external.json
 | `--no-log` | do not write a detailed log file at all |
 | `--config JSON` | JSON config with `cdef extern` / `cimport` declarations to prepend |
 | `--no-cdef-class` | disable automatic promotion of eligible classes to `cdef class` |
-| `--exact` | ignore type annotations, as Python does; also for `build` (see [Two modes](../README.md#two-modes)) |
+| `--exact` | type annotations never change the result, as in Python; also for `build` (see [Two modes](../README.md#two-modes)) |
 | `--strict` | exit with status 1 if any construct was left untyped or skipped |
 | `--quiet` | do not print the annotation summary to the console |
 | `--verbose` | also print the detailed log lines to the console |
@@ -150,7 +150,7 @@ python -m pytopyx build api.py --compiler C:\w64devkit\bin\gcc.exe
 | `-o, --out DIR` | output directory for the module (default: `./build`) |
 | `--prefer gcc\|cl` | preferred compiler kind when several are available (default `gcc`) |
 | `--compiler PATH` | use this exact C compiler executable instead of auto-detection |
-| `--exact` | ignore `float` annotations: behave as Python does even when an annotated value is really an int (see [Two modes](../README.md#two-modes)) |
+| `--exact` | do not rely on `float` annotations: behave as Python does even when an annotated value is really an int (see [Two modes](../README.md#two-modes)) |
 | `--obfuscate` | rename internal Python names and mask strings before Cython (see [obfuscation](obfuscation.md)) |
 | `--no-ccache` | compile again even if the same `.py` code was built before |
 | `--speed` | tell which functions are calculated in C and why others are not (`.py` only) |
