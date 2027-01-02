@@ -425,7 +425,7 @@ Measured (gcc, Python 3.12), no annotations needed: a sum of floats in a loop
 about 70x faster, the Mandelbrot set 55x, stepping a moving body 20x, Newton's
 method 8x. Loops over ints with known bounds gain 50x to 200x, other integer code
 1.5x to 4x. Method calls on a class whose attributes are annotated as `float` are 6x
-faster (1.2x with `--exact`). Code dominated by library calls gains nothing.
+faster (1.2x with `--exact`). The demo ray tracer runs 60x faster in both modes. Code dominated by library calls gains nothing.
 
 ### Limits of compiled code
 

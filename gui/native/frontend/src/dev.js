@@ -11,7 +11,7 @@ let cfg = {
   windowed: true,
   mode: state === "speed" ? "pyd" : "dir",
   _env: {
-    version: "2.6.1", python: "312", scanning: false,
+    version: "2.6.2", python: "312", scanning: false,
     compilers: state === "nocc" ? [] : [gcc],
     out_dir: "C:\\projects\\weather\\dist",
   },

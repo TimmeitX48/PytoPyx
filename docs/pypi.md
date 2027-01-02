@@ -80,7 +80,7 @@ Type hints are not required. Compiled, this function runs about 70 times faster 
 | --- | --- |
 | Loops over numpy arrays | 100 to 560 times |
 | Loops over the characters of a string | 10 to 60 times |
-| Calculations with floating-point numbers | 8 to 55 times |
+| Calculations with floating-point numbers | 8 to 60 times |
 | Checksums, hashes and other loops over ints with known bounds | 50 to 200 times |
 | Sums and products over lists of floats | 10 to 35 times |
 | Other integer code | 1.5 to 4 times |
@@ -96,6 +96,8 @@ The numpy loops are compared with the same loops in Python, not with numpy's vec
 | Folder with an `.exe` that runs without Python | `pytopyx embed main.py` |
 | The same without a console window | `pytopyx embed main.py --windowed` |
 | Installer | `pytopyx embed main.py --mode setup` |
+
+Annotations such as `x: float` make functions in a `.pyd` faster if callers keep to them. An `.exe`, and a module built with `--exact`, always gives the same results as Python.
 
 Guides: [Python to exe](https://timmeitx48.github.io/python-to-exe/), [.py to .pyd](https://timmeitx48.github.io/py-to-pyd/).
 
