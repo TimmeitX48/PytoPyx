@@ -252,6 +252,8 @@ def _conditions(facts: FunctionFacts, fast: FastBody) -> Dict[str, str]:
     def kind(check: str) -> str:
         if "_ptp_is_array" in check:
             return "array"
+        if check.startswith("(type({0}) is float"):
+            return "float"
         check = check.split()[0]
         return {"small": "int", "number": "float"}.get(check, check)
 

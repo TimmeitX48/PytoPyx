@@ -1141,7 +1141,7 @@ class ArraySpecializer(_Specializer):
         for n, k in wanted.items():
             fast.checks[n] = cname[n], (
                 ("small" if self.small else "int") if k == "index"
-                else "number" if n in number else "float")
+                else number.get(n, "float"))
             if n in self.constants:
                 # Like any variable of a module it may be missing.
                 fast.checks[n] = cname[n], f"{n!r} in globals() and " + CHECKS.get(

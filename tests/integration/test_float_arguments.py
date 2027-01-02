@@ -12,6 +12,7 @@ import pytest
 pytest.importorskip("cython")
 
 from pytopyx.compilers import find_compiler  # noqa: E402
+from pytopyx.prover import CHECKS  # noqa: E402
 from pytopyx.translator import Translator  # noqa: E402
 
 if (find_compiler() if sys.platform == "win32" else shutil.which("cc")) is None:
@@ -143,15 +144,23 @@ def test_same_as_python(modules, name, size):
 
 
 def test_which_may_be_ints(modules):
-    checks = {f.qual: f.fast and f.fast.checks for f in modules[2].inferencer._facts}
+    facts = {f.qual: f for f in modules[2].inferencer._facts}
 
-    def ints(name):
-        return {n for n, (_, kind) in checks[name].items() if kind == "number"}
+    def in_c(name, *args):
+        """Does the C body run for these arguments?"""
+        return all(
+            eval(CHECKS.get(test, test).format(n), dict(zip(facts[name].fast.checks, args)))
+            for n, (_, test) in facts[name].fast.checks.items())
 
-    # An int minus an int is an int, so one of the two has to be a float.
-    assert len(ints("difference")) == 1 and len(ints("three")) == 2
-    assert ints("march") == {"height", "speed", "slope"}
-    assert not ints("grow") and not ints("negated")
+    assert list(facts["difference"].fast.checks) == ["x", "y", "n"]
+    for x, y in ((3, 0.5), (0.5, 3), (0.5, 0.5)):
+        assert in_c("difference", x, y, 1) and in_c("swapped", x, y, 1), (x, y)
+    # An int minus an int is an int.
+    assert not in_c("difference", 3, 4, 1) and not in_c("difference", True, 0.5, 1)
+    assert in_c("swapped", 3, 4, 1) and in_c("march", 3, 4, 5, 1)
+    assert in_c("three", 1, 0.5, 2, 1) and not in_c("three", 1, 2, 0.5, 1)
+    assert in_c("dist", 3, 4, 0.5, 1) and in_c("dist", 0.5, 1.5, 0, 1)
+    assert not in_c("grow", 3, 1) and not in_c("negated", 3, 1)
 
 
 def test_ray_tracer_is_in_c():

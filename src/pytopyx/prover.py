@@ -2310,7 +2310,7 @@ class _Specializer:
         fast.falls_through = prover.falls_through
         fast.checks = {
             n: (cname[n], ("small" if self.small else "int") if k in ("index", "long")
-                else "number" if n in number else k)
+                else number.get(n, k))
             for n, k in wanted.items()
         }
         fast.renamed = {c: n for n, c in cname.items()}
@@ -2371,21 +2371,23 @@ class _Specializer:
         facts.typed_args = {}
         return prover
 
-    def _ints_too(self, prover: _FunctionProver, args: Dict[str, str]) -> Set[str]:
+    def _ints_too(self, prover: _FunctionProver, args: Dict[str, str]) -> Dict[str, str]:
         """Which of the float arguments *args* (with their C names) may be given
-        as ints, even all at once, with the same result."""
-        def fine(name: str, others: List[str]) -> bool:
-            ints = self._given(prover, others)
-            return all(
-                self._int_stays_out(prover, n, ints) for n in self._given(prover, [name]))
+        as ints with the same result, and the tests for that."""
+        given = {n: self._given(prover, [c]) for n, c in args.items()}
 
-        # Of ``x - y`` only one may be an int: two of them give an int.
-        names = [n for n, c in args.items() if fine(c, [c])]
-        while True:
-            bad = next((n for n in names if not fine(args[n], [args[m] for m in names])), None)
-            if bad is None:
-                return set(names)
-            names.remove(bad)
+        def fine(name: str, other: str) -> bool:
+            ints = given[name] | given[other]
+            return all(self._int_stays_out(prover, n, ints) for n in given[name])
+
+        tests: Dict[str, str] = {}
+        for name in args:
+            if fine(name, name):
+                # Of ``x - y`` only one may be an int: two of them give an int.
+                floats = [n for n in tests if not (fine(name, n) and fine(n, name))]
+                tests[name] = "number" if not floats else "(type({0}) is float or %s)" % (
+                    " and ".join([*(f"type({n}) is not int" for n in floats), CHECKS["int"]]))
+        return tests
 
     @staticmethod
     def _given(prover: _FunctionProver, names: List[str]) -> Set[str]:
