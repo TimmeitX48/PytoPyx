@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -445,6 +446,28 @@ def _run_cython(pyx: Path, args: "list[str]", check: bool = False):
                     check=check, **options)
 
 
+#: Errors of Cython whose text says nothing about the cause.
+_EXPLAINED = (
+    (r"local variable '(.+?)' referenced before assignment",
+     "'{0}' is read where it never has a value: before its assignment, after 'del {0}' "
+     "or after 'except ... as {0}'"),
+    (r"can not delete variable '(.+?)' referenced in nested scope",
+     "Cython cannot delete '{0}' because a nested function uses it; "
+     "write '{0} = None' instead of 'del {0}'"),
+)
+
+
+def _cython_output(result) -> str:
+    """What Cython printed, after an explanation of the errors known for it."""
+    out = f"{result.stdout}\n{result.stderr}"
+    hints = [
+        text.format(name)
+        for pattern, text in _EXPLAINED
+        for name in dict.fromkeys(re.findall(pattern, out))
+    ]
+    return "\n".join([*hints, out])
+
+
 def _cythonize(
     pyx: Path,
     c_file: Path,
@@ -467,8 +490,10 @@ def _cythonize(
         _run_cython(pyx, args, check=True)
     except subprocess.CalledProcessError as exc:
         raise CompilerError(
-            f"cythonize failed for {pyx.name}:\n{exc.stdout}\n{exc.stderr}"
+            f"cythonize failed for {pyx.name}:\n{_cython_output(exc)}"
         ) from exc
+
+
 def _check_reserved(translator, src) -> None:
     """Fail with the code to change instead of a Cython syntax error."""
     names = translator.generator.reserved

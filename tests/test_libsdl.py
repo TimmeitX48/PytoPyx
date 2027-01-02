@@ -186,6 +186,27 @@ class TestVersionAndMarkers:
         assert libsdl.env_marker("extra == 'x'") is False
         assert libsdl.env_marker("") is True
 
+    @pytest.mark.parametrize("marker, expected", [
+        ("python_version < '3' or python_version >= '3.8'", True),
+        ("python_version < '3' and os_name == 'x' or python_version > '3'", True),
+        ("python_version > '3' and (os_name == 'x' or python_version < '3')", False),
+        ("(python_version > '3')and(os_name != 'x')", True),
+        ("'3.8' <= python_version", True),
+        ("'3.8' > python_version", False),
+        ("python_version == '3.*'", True),
+        ("python_version ~= '3.8'", True),
+        ("python_version not in '2.6, 2.7'", True),
+        ("python_version in '2.6, 2.7'", False),
+        ("'nope' in sys_platform", False),
+        ("sys_platform == 'a and b' or os_name == \"(\"", False),
+        ("python_version > '3' and extra == 'test'", False),
+        ("extra == 'test' or python_version > '3'", True),
+        ("no_such_name == '1'", True),  # cannot be read: rather install too much
+        ("python_version >", True),
+    ])
+    def test_compound_markers(self, marker, expected):
+        assert libsdl.env_marker(marker) is expected
+
     @pytest.mark.skipif(sys.platform != "win32", reason="Windows only")
     def test_compat_score(self):
         own = f"cp{libsdl.sys_minor()}"
@@ -382,6 +403,12 @@ class TestFetch:
         libsdl.fetch(["theta"], index=_index(tmp_path))
         assert (libs_dir / "theta" / "sub" / "a.py").is_file()
 
+    def test_file_listed_twice_in_a_wheel(self, tmp_path, libs_dir):
+        _add_pkg(tmp_path, "kappa", "1.0", payload={"kappa/__init__.py": b"1"},
+                 data_payload={"kappa/__init__.py": b"2"})
+        libsdl.fetch(["kappa"], index=_index(tmp_path))
+        assert (libs_dir / "kappa" / "__init__.py").read_bytes() == b"2"
+
     def test_unpack_flattens_data_purelib(self, tmp_path, libs_dir):
         _add_pkg(
             tmp_path, "flat", "1.0",
@@ -479,6 +506,82 @@ class TestRobustness:
         assert libsdl.list_installed()["gamma"]["version"] == "1.0"
         assert (libs_dir / "gamma" / "value.txt").read_bytes() == b"old"
         assert not [p.name for p in libs_dir.glob(".dl-*")]
+
+    def test_broken_wheel_keeps_the_installed_version(self, tmp_path, libs_dir):
+        _add_pkg(tmp_path, "gamma", "1.0", payload={"gamma/value.txt": b"old"})
+        libsdl.fetch(["gamma"], index=_index(tmp_path))
+        _add_pkg(tmp_path, "gamma", "2.0", payload={"gamma/value.txt": b"new", "gamma/b.bin": b"x" * 99})
+        # The last file is damaged, the checksum of the archive is right.
+        page = tmp_path / "pypi" / "gamma" / "json"
+        data = json.loads(page.read_text(encoding="utf-8"))
+        entry = data["releases"]["2.0"][0]
+        wheel = tmp_path / "files" / entry["filename"]
+        with zipfile.ZipFile(wheel) as zf:
+            info = zf.getinfo("gamma/b.bin")
+        body = bytearray(wheel.read_bytes())
+        at = info.header_offset + 30 + len(info.filename)
+        body[at:at + info.compress_size] = b"\xff" * info.compress_size
+        wheel.write_bytes(body)
+        entry["digests"]["sha256"] = hashlib.sha256(body).hexdigest()
+        page.write_text(json.dumps(data), encoding="utf-8")
+        before = libsdl.manifest_digest()
+        with pytest.raises(libsdl.LibsError):
+            libsdl.upgrade("gamma", index=_index(tmp_path))
+        assert libsdl.manifest_digest() == before
+        assert (libs_dir / "gamma" / "value.txt").read_bytes() == b"old"
+        assert not list(libs_dir.glob(".tmp-*"))
+
+    def test_files_return_if_they_cannot_be_replaced(self, tmp_path, libs_dir, monkeypatch):
+        _add_pkg(tmp_path, "gamma", "1.0", payload={"gamma/a.txt": b"old", "gamma/b.txt": b"old"})
+        libsdl.fetch(["gamma"], index=_index(tmp_path))
+        _add_pkg(tmp_path, "gamma", "2.0", payload={"gamma/a.txt": b"new", "gamma/b.txt": b"new"})
+        replace = os.replace
+
+        def refuse(source, target):
+            if Path(target) == libs_dir / "gamma" / "b.txt" and Path(source).read_bytes() == b"new":
+                raise PermissionError("in use")
+            replace(source, target)
+
+        monkeypatch.setattr(libsdl.os, "replace", refuse)
+        with pytest.raises(libsdl.LibsError):
+            libsdl.upgrade("gamma", index=_index(tmp_path))
+        assert libsdl.list_installed()["gamma"]["version"] == "1.0"
+        assert [(libs_dir / "gamma" / n).read_bytes() for n in ("a.txt", "b.txt")] == [b"old"] * 2
+        assert not list(libs_dir.glob(".tmp-*"))
+
+    def test_upgrade_from_a_source_archive(self, tmp_path, libs_dir):
+        other = ("cp27", "cp27", "any")
+        _add_pkg(tmp_path, "delta", "1.0", tags=other, sdist={
+            "delta/__init__.py": b"V = 1", "delta/gone.py": b""})
+        libsdl.fetch(["delta"], index=_index(tmp_path))
+        _add_pkg(tmp_path, "delta", "2.0", tags=other, sdist={
+            "delta/__init__.py": b"V = 2", "delta/added.py": b""})
+        libsdl.upgrade("delta", index=_index(tmp_path))
+        assert libsdl.list_installed()["delta"]["version"] == "2.0"
+        assert (libs_dir / "delta" / "__init__.py").read_bytes() == b"V = 2"
+        assert sorted(p.name for p in (libs_dir / "delta").glob("*.py")) == ["__init__.py", "added.py"]
+
+    def test_withdrawn_versions(self, tmp_path, libs_dir):
+        pages = []
+        page = tmp_path / "pypi" / "iota" / "json"
+        for version in ("1.0", "2.0"):
+            _add_pkg(tmp_path, "iota", version)
+            pages.append(json.loads(page.read_text(encoding="utf-8")))
+        pages[1]["releases"]["2.0"][0]["yanked"] = True
+        pages[1]["releases"].update(pages[0]["releases"])
+        page.write_text(json.dumps(pages[1]), encoding="utf-8")
+        libsdl.fetch(["iota"], index=_index(tmp_path))
+        assert libsdl.list_installed()["iota"]["version"] == "1.0"
+        libsdl.fetch(["iota==2.0"], index=_index(tmp_path))
+        assert libsdl.list_installed()["iota"]["version"] == "2.0"
+
+    def test_connection_that_breaks_off(self, tmp_path, libs_dir, monkeypatch):
+        def boom(req, timeout=None):
+            raise ConnectionResetError("reset by peer")
+
+        monkeypatch.setattr(urllib.request, "urlopen", boom)
+        with pytest.raises(libsdl.LibsError, match="cannot reach"):
+            libsdl.fetch(["alpha"], index="http://127.0.0.1:1")
 
     def test_stale_temp_files_cleaned_not_fresh(self, tmp_path, libs_dir):
         stale_file = libs_dir / ".dl-alpha-999.whl"

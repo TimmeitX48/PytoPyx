@@ -16,6 +16,7 @@ from ..toolkit import (
     _compiler_fingerprint,
     _mingw_import_lib,
     _pxd_digest,
+    _cython_output,
     _cythonize,
     _run_cl,
     _run_cython,
@@ -128,7 +129,7 @@ def _cython_embed_modules(
     result = _run_cython(pyx_file, args)
     if result.returncode != 0:
         raise CompilerError(
-            f"cython --embed failed:\n{result.stdout}\n{result.stderr}"
+            f"cython --embed failed:\n{_cython_output(result)}"
         )
 
 

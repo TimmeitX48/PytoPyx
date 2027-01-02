@@ -79,7 +79,9 @@ Type hints are not required. Compiled, this function runs about 70 times faster 
 | Loops over numpy arrays | 100 to 560 times |
 | Loops over the characters of a string | 10 to 60 times |
 | Calculations with floating-point numbers | 8 to 55 times |
-| Integer code | 1.5 to 4 times |
+| Checksums, hashes and other loops over ints with known bounds | 50 to 200 times |
+| Sums and products over lists of floats | 20 to 40 times |
+| Other integer code | 1.5 to 4 times |
 | Code that mostly works with objects or calls libraries | little or nothing |
 
 The numpy loops are compared with the same loops in Python, not with numpy's vectorized functions. [Measurements](https://github.com/TimmeitX48/PytoPyx#speed).

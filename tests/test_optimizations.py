@@ -41,7 +41,12 @@ class TestConstantFolding:
     @pytest.mark.skipif(sys.version_info < (3, 10), reason="match")
     def test_patterns_are_not_expressions(self, translate):
         code = "match x:\n    case 1 + 2j:\n        pass\n    case -1:\n        pass"
-        assert translate(code).startswith("match x:\n    case 1 + 2j:")
+        assert "== 1 + 2j" in translate(code)
+
+    def test_sum_of_strings_is_no_docstring(self, translate):
+        code = 'def f():\n    "a" + "b"\n    return "c" + "d"\n'
+        assert translate('"a" + "b"\n' + code) == (
+            "'a' + 'b'\n\ndef f():\n    'a' + 'b'\n    return 'cd'\n")
 
 
 class TestDeadStoreElimination:

@@ -13,7 +13,7 @@ import sysconfig
 import pytest
 
 from pytopyx.compilers import CompilerError
-from pytopyx.compilers.toolkit import _check_reserved
+from pytopyx.compilers.toolkit import _check_reserved, _cythonize
 from pytopyx.translator import Translator
 
 needs_pep695 = pytest.mark.skipif(sys.version_info < (3, 12), reason="PEP 695 syntax")
@@ -116,6 +116,20 @@ def test_other_type_parameters_are_reported_before_the_build(tmp_path, code, mes
     assert any(message in w for w in t.warnings)
     with pytest.raises(CompilerError) as error:
         _check_reserved(t, "mod.py")
+    assert message in str(error.value)
+
+
+@pytest.mark.parametrize("code, message", [
+    ("def f(x):\n    del x\n    return x\n", "'x' is read where it never has a value"),
+    ("def f():\n    x = 1\n    y = lambda: x\n    del x\n    return y\n",
+     "cannot delete 'x' because a nested function uses it"),
+])
+def test_errors_of_cython_are_explained(tmp_path, code, message):
+    pytest.importorskip("cython")
+    pyx = tmp_path / "mod.pyx"
+    pyx.write_text(translate(tmp_path, code).result_source, encoding="utf-8")
+    with pytest.raises(CompilerError) as error:
+        _cythonize(pyx, tmp_path / "mod.c")
     assert message in str(error.value)
 
 

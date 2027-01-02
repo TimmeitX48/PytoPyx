@@ -55,6 +55,7 @@ from .prover import (
     _Specializer,
     const_int,
     copy_tree,
+    pairs_of,
 )
 
 #: Marker calls, printed as C casts by the generator.
@@ -323,20 +324,6 @@ def _subscript_parts(node: ast.Subscript) -> List[ast.expr]:
     return node.slice.elts if isinstance(node.slice, ast.Tuple) else [node.slice]
 
 
-def _pairs(node: ast.Assign) -> Optional[List[Tuple[ast.expr, ast.expr]]]:
-    """``a, b = x, y`` as pairs, None for any other assignment."""
-    if len(node.targets) != 1:
-        return None
-    t, v = node.targets[0], node.value
-    if (
-        isinstance(t, (ast.Tuple, ast.List)) and isinstance(v, (ast.Tuple, ast.List))
-        and len(t.elts) == len(v.elts)
-        and not any(isinstance(e, ast.Starred) for e in (*t.elts, *v.elts))
-    ):
-        return list(zip(t.elts, v.elts))
-    return None
-
-
 def _nonzero(node: ast.expr) -> bool:
     if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
         node = node.operand
@@ -375,12 +362,7 @@ class _ArrayProver(_FunctionProver):
     def _collect(self) -> None:
         super()._collect()
         for n, _ in self.nodes:
-            if isinstance(n, ast.Assign):
-                for t, v in _pairs(n) or ():
-                    if isinstance(t, ast.Name):
-                        self.bindings[t.id].remove(None)
-                        self._bind(t.id, v)
-            elif isinstance(n, ast.NamedExpr):
+            if isinstance(n, ast.NamedExpr):
                 self._bind(n.target.id, None)
         for n, _ in self.nodes:
             if isinstance(n, ast.For):
@@ -723,7 +705,7 @@ class _ArrayProver(_FunctionProver):
             if isinstance(g, ast.Subscript) and g.slice is parent:
                 return self.is_view(g.value)
             if isinstance(g, ast.Assign):
-                return any(v is child and self._c_target(t) for t, v in _pairs(g) or ())
+                return any(v is child and self._c_target(t) for t, v in pairs_of(g) or ())
         if isinstance(parent, ast.Subscript) and parent.slice is child:
             if self.kind(parent.value) in _VIEWS:
                 return self.is_view(parent.value)
@@ -786,7 +768,7 @@ class _ArrayProver(_FunctionProver):
         elif isinstance(g, (ast.Tuple, ast.List)):
             a = self.parent.get(id(g))
             if isinstance(a, ast.Assign):
-                value = next((v for t, v in _pairs(a) or () if t is p), None)
+                value = next((v for t, v in pairs_of(a) or () if t is p), None)
         k = value is not None and self.kind(value)
         return k in (_NUMBERS if elem in "fs" else ("int", "index", *_INTS))
 
@@ -838,7 +820,7 @@ class ArraySpecializer(_Specializer):
                 self.arrays[p.arg] = guess
                 continue
             scalar = self._guess(p)
-            if scalar is not None:
+            if scalar in ("index", "float"):
                 self.scalars[p.arg] = scalar
         params = {p.arg for p in _args_of(self.node)}
         taken = params | set(base.bindings) | base.captured | facts.shadow
@@ -1161,9 +1143,8 @@ class ArraySpecializer(_Specializer):
         fast.checks = {n: (cname[n], "") for n in cname}
         for n, k in wanted.items():
             fast.checks[n] = cname[n], (
-                f"type({{0}}) is int and {-SMALL} <= {{0}} <= {SMALL}"
-                if k == "index" and self.small else
-                "int" if k == "index" else "number" if n in number else "float")
+                ("small" if self.small else "int") if k == "index"
+                else "number" if n in number else "float")
             if n in self.constants:
                 # Like any variable of a module it may be missing.
                 fast.checks[n] = cname[n], f"{n!r} in globals() and " + CHECKS.get(
@@ -1623,7 +1604,7 @@ class _Lower:
                 and self.p.is_view(s.targets[0])
             ):
                 return [s]  # view = array
-            pairs = _pairs(s)
+            pairs = pairs_of(s)
             if pairs is None:
                 tags = [(t, self.tag(s.value)) for t in s.targets
                         if isinstance(t, ast.Name) and t.id in self.tags]
@@ -1682,8 +1663,8 @@ class _Lower:
                 for i, v in enumerate(value):
                     if isinstance(v, ast.expr):
                         value[i] = self.expr(v, "obj")
-                    elif isinstance(v, ast.AST) and not isinstance(v, getattr(ast, "pattern", ())):
-                        self._generic(v)  # handlers, with items, cases
+                    elif isinstance(v, ast.AST):
+                        self._generic(v)  # handlers, with items
 
     def _aug_assign(self, s: ast.AugAssign) -> List[ast.stmt]:
         t = s.target

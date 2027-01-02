@@ -29,6 +29,7 @@ def types(body: str, *, trust=False, args="", prelude="import math") -> dict:
         "if y:\n    x = 1.0\nelse:\n    x = 2.0\nreturn x",
         "x = math.pi",
         "x = abs(-1.5)",
+        "x, z = 1.5, 2.5",
         "for q in y:\n    x = 0.5\n    print(x)",
     ],
 )
@@ -53,7 +54,8 @@ def test_float(body):
         "x = 1.5\nreturn locals()",
         "if y:\n    x = 1.5\nreturn x",  # may be unbound
         "try:\n    x = float(y)\nexcept ValueError:\n    pass\nreturn x",
-        "x, z = 1.5, 2.5",
+        "x, z = y",
+        "x, *z = 1.5, 2.5",
         "global x\nx = 1.5",
         "with y as x:\n    x = 1.5",
         "x = 1.5\nfor x in y:\n    pass",

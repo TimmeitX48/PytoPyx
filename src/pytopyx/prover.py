@@ -32,7 +32,8 @@ converting it at every use costs more than the typed loop saves.
 Arguments have no known type, so a function that calculates with them gets a
 second body (:class:`_Specializer`).  It runs when the arguments turn out to be
 exact floats or small ints; any other call takes the ordinary body.  Functions
-that calculate with numpy arrays get another one, see :mod:`pytopyx.arrays`.
+that calculate with numpy arrays, ``bytes`` or lists of floats get another one,
+see :mod:`pytopyx.arrays` and :mod:`pytopyx.sequences`.
 """
 
 from __future__ import annotations
@@ -57,11 +58,6 @@ _CYTHON_TYPE_KEYWORDS: frozenset = frozenset(
 )
 
 FuncNode = (ast.FunctionDef, ast.AsyncFunctionDef)
-# ``match`` appeared in Python 3.10; on 3.9 these are empty and never match.
-_Match = (ast.Match,) if hasattr(ast, "Match") else ()
-_MatchCase = (ast.match_case,) if hasattr(ast, "Match") else ()
-_MatchName = (ast.MatchAs, ast.MatchStar) if hasattr(ast, "Match") else ()
-_MatchMapping = (ast.MatchMapping,) if hasattr(ast, "Match") else ()
 _Comprehension = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 
 INT64 = 2**63 - 1
@@ -82,7 +78,10 @@ CHECKS = {
     "float": "type({0}) is float",
     "int": f"type({{0}}) is int and {-MAX_EXACT} <= {{0}} <= {MAX_EXACT}",
 }
+CHECKS["small"] = f"type({{0}}) is int and {-SMALL} <= {{0}} <= {SMALL}"
 CHECKS["str"] = "type({0}) is str"
+CHECKS["bytes"] = "type({0}) is bytes"
+CHECKS["floats"] = "type({0}) is list and (not {0} or type({0}[0]) is float)"
 CHECKS["number"] = f"(type({{0}}) is float or {CHECKS['int']})"
 
 UNKNOWN = "?"
@@ -95,6 +94,8 @@ _CTYPE = {
     "list": "list",
     "dict": "dict",
     "set": "set",
+    "bytes": "bytes",
+    "floats": "list",
     "mv1": "double[:]",
     "mv2": "double[:, :]",
 }
@@ -107,10 +108,15 @@ _REASON = {
     "list": "every assigned value is a list",
     "dict": "every assigned value is a dict",
     "set": "every assigned value is a set",
+    "bytes": "bytes, only its items are used",
+    "floats": "list of floats, only its items are used",
     "mv1": "1-D float64 array, only indexed",
     "mv2": "2-D float64 array, only indexed",
 }
 _NUM = ("float", "int", "index", "bool")
+_BIT_OPS = (ast.BitAnd, ast.BitOr, ast.BitXor, ast.LShift, ast.RShift)
+#: kinds whose items are numbers, see :mod:`pytopyx.sequences`.
+_ITEMS = {"bytes": "int", "floats": "float"}
 _TEXT = ("str", "char")
 
 # math functions that always return a Python float.
@@ -221,6 +227,11 @@ class _Count(ast.expr):
     _fields = ("value",)
 
 
+def _power_of_two(*numbers: int) -> int:
+    """The smallest power *p* of 2 with ``-p <= n < p`` for all *numbers*."""
+    return 1 << max((n if n >= 0 else ~n).bit_length() for n in numbers)
+
+
 def combine(a, op: ast.operator, b) -> Optional[Tuple[int, int]]:
     """Bounds of ``a op b`` for ints within the bounds *a* and *b*, None if
     the result may leave 64 bits."""
@@ -231,12 +242,24 @@ def combine(a, op: ast.operator, b) -> Optional[Tuple[int, int]]:
     elif isinstance(op, ast.Mult):
         p = [x * y for x in a for y in b]
         out = min(p), max(p)
+    elif isinstance(op, ast.FloorDiv) and b[0] > 0:
+        out = min(a[0] // y for y in b), max(a[1] // y for y in b)
     elif isinstance(op, ast.FloorDiv):
         m = max(map(abs, a))
         out = 0 if a[0] >= 0 and b[0] >= 0 else -m, m
     elif isinstance(op, ast.Mod):
         # The sign is that of the divisor.
         out = min(b[0] + 1, 0), max(b[1] - 1, 0)
+    elif isinstance(op, ast.BitAnd):
+        tops = [x[1] for x in (a, b) if x[0] >= 0]
+        out = (0, min(tops)) if tops else (-_power_of_two(a[0], b[0]), max(a[1], b[1]))
+    elif isinstance(op, (ast.BitOr, ast.BitXor)):
+        p = _power_of_two(*a, *b)
+        out = 0 if a[0] >= 0 and b[0] >= 0 else -p, p - 1
+    elif isinstance(op, ast.LShift) and a[0] >= 0 and 0 <= b[0] and b[1] < 63:
+        out = a[0] << b[0], a[1] << b[1]
+    elif isinstance(op, ast.RShift) and 0 <= b[0] and b[1] < 64:
+        out = min(a[0] >> y for y in b), max(a[1] >> y for y in b)
     else:
         return None
     return out if -INT64 <= out[0] and out[1] <= INT64 else None
@@ -289,6 +312,20 @@ def _all_names(node: ast.AST) -> Set[str]:
         elif isinstance(n, ast.arg):
             out.add(n.arg)
     return out
+
+
+def pairs_of(node: ast.Assign) -> Optional[List[Tuple[ast.expr, ast.expr]]]:
+    """``a, b = x, y`` as pairs, None for any other assignment."""
+    if len(node.targets) != 1:
+        return None
+    t, v = node.targets[0], node.value
+    if (
+        isinstance(t, (ast.Tuple, ast.List)) and isinstance(v, (ast.Tuple, ast.List))
+        and len(t.elts) == len(v.elts)
+        and not any(isinstance(e, ast.Starred) for e in (*t.elts, *v.elts))
+    ):
+        return list(zip(t.elts, v.elts))
+    return None
 
 
 def child_nodes(node: ast.AST) -> List[ast.AST]:
@@ -484,13 +521,6 @@ class _Flow:
                 if out is not None:
                     out = out | fin
             return out
-        if isinstance(s, _Match):
-            self._expr(s.subject, have)
-            for case in s.cases:
-                self._expr(case.pattern, have)
-                self._expr(case.guard, have)
-                self.run(case.body, have)
-            return have
         self._expr(s, have)
         return have | self._stores(s)
 
@@ -532,11 +562,14 @@ class FunctionFacts:
         self.fast_arrays: List["FastBody"] = []
         #: another one, for arguments that are strings.
         self.fast_text: Optional["FastBody"] = None
+        #: and for bytes and lists of floats.
+        self.fast_bytes: Optional["FastBody"] = None
+        self.fast_floats: Optional["FastBody"] = None
 
     @property
     def fast_bodies(self) -> List["FastBody"]:
-        single = [f for f in (self.fast_text, self.fast) if f is not None]
-        return [*self.fast_arrays, *single]
+        single = (self.fast_text, self.fast_bytes, self.fast_floats, self.fast)
+        return [*self.fast_arrays, *(f for f in single if f is not None)]
 
     @property
     def all_bodies(self) -> List["FastBody"]:
@@ -562,6 +595,8 @@ class FastBody:
         self.twin: Optional["FastBody"] = None
         #: it uses float32 or int32 arrays.
         self.narrow = False
+        #: it changes nothing but its own variables and may give up half way.
+        self.restarts = False
         self.conditions: List[str] = []
 
 
@@ -636,12 +671,15 @@ class ProvenTypes:
             if self.c_functions == before:
                 break
         from .arrays import ArraySpecializer
+        from .sequences import BytesSpecializer, FloatsSpecializer
         from .strings import StringSpecializer
 
         for f in self._facts:
             f.fast = _Specializer(self, f).build()
             f.fast_arrays = ArraySpecializer(self, f).build()
             f.fast_text = StringSpecializer(self, f).build()
+            f.fast_bytes = BytesSpecializer(self, f).build()
+            f.fast_floats = FloatsSpecializer(self, f).build()
         self.scans.clear()  # the tree is going to be changed
         self._publish()
         return self
@@ -665,8 +703,6 @@ class ProvenTypes:
                     else:
                         bind(a.asname or a.name.split(".")[0])
             elif isinstance(node, ast.ExceptHandler) and node.name:
-                bind(node.name)
-            elif isinstance(node, _MatchName) and node.name:
                 bind(node.name)
         for node in ast.walk(tree):
             if isinstance(node, ast.Global):
@@ -892,7 +928,7 @@ class ProvenTypes:
                 )
             else:
                 for child in ast.iter_child_nodes(stmt):
-                    if isinstance(child, (ast.stmt, ast.ExceptHandler) + _MatchCase):
+                    if isinstance(child, (ast.stmt, ast.ExceptHandler)):
                         self._walk(
                             [child], prefix, cls, outer, nested=nested, top=False
                         )
@@ -1012,6 +1048,8 @@ class _FunctionProver:
         self.startable: Set[int] = set()
         #: checked int arguments are not further from zero than this.
         self.limit = MAX_EXACT
+        #: is there an operator that keeps ints small?
+        self._shrinking: Optional[bool] = None
         self.node = facts.node
         scan = owner.scans.get(id(self.node))
         if scan is None:
@@ -1033,13 +1071,14 @@ class _FunctionProver:
         self.bindings.setdefault(name, []).append(value)
 
     def _collect(self) -> None:
+        self.bindings = {}
         simple: Set[int] = set()
         for n, _ in self.nodes:
             if isinstance(n, ast.Assign):
-                for t in n.targets:
+                for t, v in [*((t, n.value) for t in n.targets), *(pairs_of(n) or ())]:
                     if isinstance(t, ast.Name):
                         simple.add(id(t))
-                        self._bind(t.id, n.value)
+                        self._bind(t.id, v)
             elif isinstance(n, ast.AnnAssign) and isinstance(n.target, ast.Name):
                 simple.add(id(n.target))
                 if n.value is not None:
@@ -1071,10 +1110,6 @@ class _FunctionProver:
                     self._bind(a.asname or a.name.split(".")[0], None)
             elif isinstance(n, ast.ExceptHandler) and n.name:
                 self._bind(n.name, None)
-            elif isinstance(n, _MatchName) and n.name:
-                self._bind(n.name, None)
-            elif isinstance(n, _MatchMapping) and n.rest:
-                self._bind(n.rest, None)
             elif isinstance(n, (ast.Global, ast.Nonlocal)):
                 for name in n.names:
                     self._bind(name, None)
@@ -1133,15 +1168,10 @@ class _FunctionProver:
                     and self.checked.get(x.id) != "str"
                 )
 
-            elif isinstance(n, _Match):
-                names = {x.id for x in ast.walk(n.subject) if isinstance(x, ast.Name)}
-                self.object_ints |= names
-                self.object_chars |= names
-
         # ``cdef list x`` means something else where ``list`` is a variable.
         ctypes = {
             k for k in _CTYPE
-            if k not in ("str", "list", "dict", "set") or self._builtin(k)
+            if _CTYPE[k] not in ("str", "list", "dict", "set", "bytes") or self._builtin(_CTYPE[k])
         }
         while True:
             self._infer(banned, typed_params)
@@ -1290,6 +1320,8 @@ class _FunctionProver:
             return all(self._inside_own_loop(u, name) for u in self._loads(name))
         if kind in ("mv1", "mv2"):
             return all(self._buffer_use_ok(u, kind) for u in self._loads(name))
+        if kind in _ITEMS:
+            return True
         if kind in _TEXT:  # Cython refuses to compile ``text[i] = x``
             return not any(
                 isinstance(p, ast.Subscript) and p.value is u
@@ -1315,7 +1347,7 @@ class _FunctionProver:
             if isinstance(n, ast.AugAssign):
                 stores = [(n.target, n.value)]
             elif isinstance(n, ast.Assign):
-                stores = [(t, n.value) for t in n.targets]
+                stores = [*((t, n.value) for t in n.targets), *(pairs_of(n) or ())]
             else:
                 continue
             for t, v in stores:
@@ -1388,7 +1420,9 @@ class _FunctionProver:
             return node.id not in self.exact and self.env.get(node.id) in (
                 "float", "index", "long")
         if isinstance(node, ast.UnaryOp):
-            return isinstance(node.op, (ast.USub, ast.UAdd)) and self._is_c(node.operand)
+            return self._is_c(node.operand) and (
+                isinstance(node.op, (ast.USub, ast.UAdd))
+                or isinstance(node.op, ast.Invert) and self.bounds_of(node) is not None)
         if self._c_function(node):
             return all(self._is_c(a) for a in node.args)
         if self._power_in_c(node):
@@ -1403,8 +1437,26 @@ class _FunctionProver:
                 return self._int_in_c(node)
             return node.func.id in ("len", "ord", "float") and self._builtin(node.func.id)
         if isinstance(node, ast.Subscript):
-            return self.kind(node.value) in ("mv1", "mv2")
+            return self.kind(node.value) in ("mv1", "mv2") or self._is_item(node)
         return isinstance(node, ast.IfExp) and self._int_in_c(node)
+
+    def _is_item(self, node: ast.Subscript) -> bool:
+        """An item of bytes or of a list of floats."""
+        return (
+            isinstance(node.value, ast.Name) and isinstance(node.ctx, ast.Load)
+            and self.env.get(node.value.id) in _ITEMS and self.kind(node.slice) == "int"
+        )
+
+    def _reads_items(self, use: ast.Name) -> bool:
+        """Is nothing but the length and the items used here?"""
+        p = self.parent.get(id(use))
+        if isinstance(p, ast.Subscript):
+            return (
+                p.value is use and self._is_item(p) and self.bounds_of(p.slice) is not None)
+        return (
+            isinstance(p, ast.Call) and isinstance(p.func, ast.Name) and p.func.id == "len"
+            and self._builtin("len") and p.args == [use] and not p.keywords
+        )
 
     def _c_function(self, node: ast.AST) -> Optional[str]:
         return self.owner.math_function(node, self.facts.shadow)
@@ -1434,6 +1486,8 @@ class _FunctionProver:
 
     def in_c(self, use: ast.AST) -> bool:
         """Can the C value of *use* be used without making it an object?"""
+        if self.env.get(getattr(use, "id", "")) in _ITEMS:
+            return self._reads_items(use)
         if self.is_c_char(use):
             return self.char_in_c(use)
         child, parent = use, self.parent.get(id(use))
@@ -1441,7 +1495,7 @@ class _FunctionProver:
             if isinstance(parent, ast.UnaryOp):
                 if isinstance(parent.op, ast.Not):
                     return True
-                if isinstance(parent.op, ast.Invert):
+                if isinstance(parent.op, ast.Invert) and self.bounds_of(parent) is None:
                     return False
             elif self._power_in_c(parent):
                 return parent.left is child
@@ -1481,6 +1535,9 @@ class _FunctionProver:
                 return True
             elif isinstance(parent, ast.Tuple):
                 g = self.parent.get(id(parent))
+                if isinstance(g, ast.Assign):
+                    return any(
+                        v is child and self._stays_in_c(child, [t]) for t, v in pairs_of(g) or ())
                 return (
                     isinstance(g, ast.Subscript) and g.slice is parent
                     and self._is_c(g)
@@ -1494,11 +1551,7 @@ class _FunctionProver:
             elif isinstance(parent, (ast.If, ast.While)):
                 return parent.test is child
             elif isinstance(parent, ast.Assign):
-                want = {"float": "float", "int": "long"}.get(self.kind(child), "")
-                return all(
-                    isinstance(t, ast.Name) and self.env.get(t.id) == want
-                    for t in parent.targets
-                )
+                return self._stays_in_c(child, parent.targets)
             elif isinstance(parent, ast.AugAssign):
                 if not isinstance(parent.target, ast.Name):
                     return False
@@ -1511,6 +1564,10 @@ class _FunctionProver:
                 return False
             child, parent = parent, self.parent.get(id(parent))
         return False
+
+    def _stays_in_c(self, value: ast.expr, targets: List[ast.expr]) -> bool:
+        want = {"float": "float", "int": "long"}.get(self.kind(value), "")
+        return all(isinstance(t, ast.Name) and self.env.get(t.id) == want for t in targets)
 
     def _inside_own_loop(self, use: ast.AST, name: str) -> bool:
         child, parent = use, self.parent.get(id(use))
@@ -1580,7 +1637,8 @@ class _FunctionProver:
 
         They follow from the values assigned.  A name may also be changed by
         bounded steps (``n += 1``): no loop runs more than MAX_ITERATIONS
-        times.  Ints that depend on each other any other way have none.
+        times.  For ints that depend on each other any other way a range is
+        tried, see :meth:`_closed_bounds`.
         """
         known = self.bounds = {
             n: (-self.limit, self.limit) for n, k in self.checked.items() if k == "index"
@@ -1598,7 +1656,65 @@ class _FunctionProver:
                     known[name] = bounds
                     todo.remove(name)
                     found = True
+            if not found and todo:
+                closed = self._closed_bounds(known, todo)
+                known.update(closed)
+                self.bounds = known
+                todo = [n for n in todo if n not in closed]
+                found = bool(closed and todo)
         return known
+
+    def _closed_bounds(self, known, todo: List[str]) -> Dict[str, Tuple[int, int]]:
+        """Bounds of names like ``crc = crc >> 1 ^ poly``.
+
+        A range is right for some names if every value assigned to one of them
+        stays in the range as long as all of them were in it before."""
+        if self._shrinking is None:
+            self._shrinking = any(
+                isinstance(n, (ast.BinOp, ast.AugAssign)) and isinstance(n.op, (
+                    ast.BitAnd, ast.BitOr, ast.BitXor, ast.RShift, ast.FloorDiv, ast.Mod))
+                for n, _ in self.nodes
+            )
+        if not self._shrinking:
+            return {}
+        tops = {self.limit, *(
+            _power_of_two(const_int(n)) - 1 for n, _ in self.nodes if const_int(n) is not None)}
+        for top in sorted(t for t in tops if 1 < t <= INT64 // 2):
+            for low in (0, -top - 1):
+                names = list(todo)
+                while names:
+                    self.bounds = {**known, **{n: (low, top) for n in names}}
+                    values = {n: self._name_bounds(n) for n in names}
+                    kept = [n for n, v in values.items() if v and low <= v[0] and v[1] <= top]
+                    if len(kept) == len(names):
+                        return {n: (low, top) for n in names}
+                    names = kept
+        return {}
+
+    def _times(self, value: ast.AST) -> int:
+        """At most how often a call of the function assigns *value*."""
+        if id(value) not in self.parent:  # of ``n += value``, see _collect
+            value = value.right
+        times = 1
+        child, parent = value, self.parent.get(id(value))
+        while parent is not None:
+            if isinstance(parent, (ast.While, ast.AsyncFor)):
+                return MAX_ITERATIONS
+            if isinstance(parent, ast.For) and child is not parent.iter:
+                times *= self._trips(parent)
+            child, parent = parent, self.parent.get(id(parent))
+        return min(times, MAX_ITERATIONS)
+
+    def _trips(self, loop: ast.For) -> int:
+        """At most how often the body of *loop* runs."""
+        args = loop.iter.args if is_range_call(loop.iter) and self._builtin("range") else []
+        step = const_int(args[2]) if len(args) == 3 else 1
+        start = self.bounds_of(args[0]) if len(args) > 1 else (0, 0)
+        stop = self.bounds_of(args[min(len(args), 2) - 1]) if args else None
+        if not step or start is None or stop is None:
+            return MAX_ITERATIONS
+        way = stop[1] - start[0] if step > 0 else start[1] - stop[0]
+        return max(0, -(-way // abs(step)))
 
     def _name_bounds(self, name: str) -> Optional[Tuple[int, int]]:
         lo: List[int] = []
@@ -1613,8 +1729,9 @@ class _FunctionProver:
             else:
                 step = self._step(name, v)
                 if step is not None:
-                    down += min(step[0], 0) * MAX_ITERATIONS
-                    up += max(step[1], 0) * MAX_ITERATIONS
+                    times = self._times(v) if any(step) else 0
+                    down += min(step[0], 0) * times
+                    up += max(step[1], 0) * times
                     continue
                 values = [self.bounds_of(x) for x in self._new_values(name, v)]
             for b in values:
@@ -1690,21 +1807,25 @@ class _FunctionProver:
             r = self.bounds_of(node.operand)
             if r is None or isinstance(node.op, ast.UAdd):
                 return r
-            return (-r[1], -r[0]) if isinstance(node.op, ast.USub) else None
+            return (-r[1], -r[0]) if isinstance(node.op, ast.USub) else (~r[1], ~r[0])
         if isinstance(node, ast.BinOp):
             b = self.bounds_of(node.right)
-            if b is None:
-                return None
-            if isinstance(node.op, ast.Mod):
+            if b and isinstance(node.op, ast.Mod):
                 return combine(b, node.op, b) if self.kind(node.left) == "int" else None
             a = self.bounds_of(node.left)
-            return combine(a, node.op, b) if a else None
+            if isinstance(node.op, ast.BitAnd) and self.kind(node) == "int":
+                # ``n & 255`` is small, whatever *n* is.
+                if a is None and b and b[0] >= 0:
+                    a = b
+                elif b is None and a and a[0] >= 0:
+                    b = a
+            return combine(a, node.op, b) if a and b else None
         if isinstance(node, ast.IfExp):
             return hull([self.bounds_of(node.body), self.bounds_of(node.orelse)])
         if isinstance(node, ast.Subscript):
             if self._shape_of_buffer(node):
                 return 0, self._length(node.value.value)
-            return None
+            return (0, 255) if self.kind(node) == "int" and self._is_item(node) else None
         if (
             isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
             and self._builtin(node.func.id) and node.args and not node.keywords
@@ -1788,6 +1909,10 @@ class _FunctionProver:
                 return "str"
             if base in ("mv1", "mv2"):
                 return "float"
+            if base in _ITEMS:
+                if self.kind(node.slice) is None:
+                    return None
+                return _ITEMS[base] if self._is_item(node) else UNKNOWN
             if self._shape_of_buffer(node):
                 return "int"
             return UNKNOWN
@@ -1846,6 +1971,8 @@ class _FunctionProver:
             return "float" if "float" in (a, b) else "int"
         if isinstance(op, (ast.LShift, ast.RShift)) and "float" not in (a, b):
             return "int"
+        if isinstance(op, (ast.BitAnd, ast.BitOr, ast.BitXor)) and "float" not in (a, b):
+            return "bool" if a == b == "bool" else "int"
         return UNKNOWN
 
     def _call_kind(self, node: ast.Call) -> Optional[str]:
@@ -2009,6 +2136,8 @@ class _Specializer:
         self.facts = facts
         self.node = facts.node
         self.base = _FunctionProver(owner, facts, original=True)
+        #: ints are checked against SMALL, so that products of them fit into C.
+        self.small = False
 
     def _possible(self) -> bool:
         node, facts, base = self.node, self.facts, self.base
@@ -2056,15 +2185,24 @@ class _Specializer:
             calculated |= isinstance(
                 p, (ast.BinOp, ast.UnaryOp, ast.Compare, ast.AugAssign)
             ) or base._c_function(p) is not None
-        index = self._is_index(param.arg, set())
-        rebound = param.arg in base.bindings
-        if index or isinstance(param.annotation, ast.Name) and param.annotation.id == "int":
-            return None if rebound else "index"
-        if not calculated:
+        if any(v is None for v in base.bindings.get(param.arg, ())):
             return None
-        if rebound and any(v is None for v in base.bindings[param.arg]):
-            return None
-        return "float"
+        if (
+            isinstance(param.annotation, ast.Name) and param.annotation.id == "int"
+            or self._is_index(param.arg, set()) or self._has_bits(param.arg)
+        ):
+            return "long" if param.arg in base.bindings else "index"
+        return "float" if calculated else None
+
+    def _has_bits(self, name: str) -> bool:
+        """Is *name* an operand of a bit operation?"""
+        parents = [self.base.parent.get(id(n)) for n in self.base._loads(name)]
+        parents += [
+            n for n, _ in self.base.nodes
+            if isinstance(n, ast.AugAssign) and getattr(n.target, "id", None) == name]
+        return any(
+            isinstance(p, (ast.BinOp, ast.AugAssign)) and isinstance(p.op, _BIT_OPS)
+            for p in parents)
 
     def _is_index(self, name: str, seen: Set[str]) -> bool:
         """Is *name*, or something calculated from it, used as an index?"""
@@ -2106,9 +2244,13 @@ class _Specializer:
         rebound = {n for n in wanted if n in self.base.bindings or wanted[n] == "str"}
 
         # First with every use taken from the C variable, ...
-        trial = copy_tree(self.node)
-        _Rename(cname).visit(ast.Module(trial.body, []))
-        prover = self._prove(trial, wanted, cname, {})
+        prover = self._trial(wanted, cname)
+        missed = 0 if self.small or "index" not in wanted.values() else self._missed(prover)
+        if missed:
+            self.small = True
+            other = self._trial(wanted, cname)
+            self.small = self._missed(other) < missed
+            prover = other if self.small else prover
         useless = {n for n in wanted if cname[n] not in prover.facts.kinds}
         if useless:
             return None, prover, useless
@@ -2142,7 +2284,7 @@ class _Specializer:
         _Rename(cname, only).visit(ast.Module(body.body, []))
         exact = {
             n: "int" if k == "index" else "float" for n, k in wanted.items()
-            if n not in rebound and n not in number
+            if n not in rebound and n not in number and k not in _ITEMS
         }
         prover = self._prove(body, wanted, cname, exact)
         facts = prover.facts
@@ -2153,8 +2295,8 @@ class _Specializer:
         fast = FastBody(body, facts)
         fast.falls_through = prover.falls_through
         fast.checks = {
-            n: (cname[n], "str" if k == "str" else "int" if k in ("index", "long")
-                else "number" if n in number else "float")
+            n: (cname[n], ("small" if self.small else "int") if k in ("index", "long")
+                else "number" if n in number else k)
             for n, k in wanted.items()
         }
         fast.renamed = {c: n for n, c in cname.items()}
@@ -2176,8 +2318,25 @@ class _Specializer:
         facts.kinds = {own.get(n, n): k for n, k in facts.kinds.items()}
         facts.intervals = {own.get(n, n): v for n, v in facts.intervals.items()}
         fast.renamed.update({c: n for n, c in own.items() if c in facts.kinds})
-        prover.env = {own.get(n, n): k for n, k in prover.env.items()}
+        for table in ("env", "exact", "bindings", "bounds"):
+            setattr(prover, table, {
+                own.get(n, n): v for n, v in getattr(prover, table).items()})
         return fast, prover, set()
+
+    def _trial(self, wanted, cname) -> _FunctionProver:
+        trial = copy_tree(self.node)
+        _Rename(cname).visit(ast.Module(trial.body, []))
+        return self._prove(trial, wanted, cname, {})
+
+    @staticmethod
+    def _missed(prover: _FunctionProver) -> int:
+        """Number of int calculations in loops that are left to Python."""
+        return sum(
+            1 for n, _ in prover.nodes if prover._weight(n) >= 5 and (
+                isinstance(n, ast.BinOp) and prover.kind(n) == "int" and not prover._is_c(n)
+                or isinstance(n, ast.AugAssign) and isinstance(n.target, ast.Name)
+                and prover.env.get(n.target.id) == "int")
+        )
 
     def _prove(self, node, wanted, cname, exact) -> _FunctionProver:
         facts = FunctionFacts(node, self.facts.qual)
@@ -2192,6 +2351,8 @@ class _Specializer:
         prover = _FunctionProver(
             self.owner, facts, {cname[n]: k for n, k in wanted.items()}, exact
         )
+        if self.small:
+            prover.limit = SMALL
         prover.prove()
         facts.typed_args = {}
         return prover
@@ -2218,14 +2379,22 @@ class _Specializer:
     def _pays_off(self, fast: FastBody, prover: _FunctionProver) -> bool:
         """Is more calculated in C than in the ordinary body?"""
         def score(p: _FunctionProver) -> int:
-            return sum(
+            ints = sum(
+                1 if isinstance(n, ast.BinOp) else 2
+                for n, _ in p.nodes if p._weight(n) >= 5 and (
+                    isinstance(n, ast.BinOp) and p._is_c(n) and p.kind(n) == "int"
+                    or isinstance(n, ast.AugAssign) and isinstance(n.target, ast.Name)
+                    and p.env.get(n.target.id) == "long")
+            )
+            return ints + sum(
                 2 if p._c_function(n) or p._power_in_c(n) else 1 for n, _ in p.nodes
                 if isinstance(n, (ast.BinOp, ast.Call)) and p.kind(n) == "float"
                 and (isinstance(n, ast.BinOp) or p._c_function(n)) and p._is_c(n)
             )
 
         base = _FunctionProver(
-            self.owner, FunctionFacts(self.node, self.facts.qual), original=True)
+            self.owner, FunctionFacts(self.node, self.facts.qual),
+            original=self.node is self.facts.node)
         base.facts.shadow = set(self.facts.shadow)
         base.prove()
         loops = any(isinstance(n, (ast.For, ast.While)) for n, _ in prover.nodes)

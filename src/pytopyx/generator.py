@@ -21,9 +21,11 @@ from pathlib import Path
 from typing import Dict, List, Optional, Set
 
 from .arrays import CASTS, SUPPORT, SUPPORT4
-from .boxing import CHAR_SUPPORT, OBJECT_MARK, ORD_HELPER, ORD_SUPPORT, Boxer
+from .boxing import CHAR_SUPPORT, OBJECT_MARK, ORD_HELPER, ORD_SUPPORT, WIDE_MARK, Boxer
 from .cythonsafe import DefaultNames, drop_type_params
 from .libm import support as math_support
+from .matching import HELPERS as MATCH_HELPERS
+from .matching import support as match_support
 from .models import Annotation, TypeInfo
 from .prover import (
     CHECKS,
@@ -34,6 +36,8 @@ from .prover import (
     ProvenTypes,
 )
 
+from .sequences import OTHER_ITEM
+from .sequences import SUPPORT as ITEM_SUPPORT
 from .string_obfuscation.xor import decoded_names
 
 #: Compiler directives every generated module starts with.
@@ -133,7 +137,7 @@ class PyxGenerator:
         self.warnings = []
         self.pxds = {}
         self._decls = []
-        self._support = self._narrow = False
+        self._support = self._narrow = self._matches = self._restarts = False
         self._warn_reserved(tree)
         self.unsupported = drop_type_params(tree)
         self.warnings += self.unsupported
@@ -172,6 +176,10 @@ class PyxGenerator:
             support += ("\n" if support else "") + CHAR_SUPPORT
         if boxer.ords:
             support += ("\n" if support else "") + ORD_SUPPORT
+        if boxer.items or self._restarts:
+            support += ("\n" if support else "") + ITEM_SUPPORT
+        if self._matches:
+            support += ("\n" if support else "") + match_support(self.types.is_builtin)
         if boxer.math:
             support += ("\n" if support else "") + math_support(boxer.math)
         if support:
@@ -215,7 +223,8 @@ class PyxGenerator:
         source = re.sub(r"__ptp_line_(\d+)__", slot, source)
         source = re.sub(r"(?:def|class) __ptp_head_(\d+)__", slot, source)
         source = re.sub(r"__ptp_arg_(\d+)__", slot, source)
-        for mark, cast in {OBJECT_MARK: "<object>", **CASTS}.items():
+        casts = {OBJECT_MARK: "<object>", WIDE_MARK: "<Py_ssize_t>", **CASTS}
+        for mark, cast in casts.items():
             source = source.replace(mark + "(", cast + "(")
         return source
 
@@ -311,6 +320,11 @@ class PyxGenerator:
             test = " and ".join(t.format(n) for n, (_, t) in fast.twin.checks.items() if t)
             inner = self._checked_body(fast.twin, skip)
             body.insert(0, self._if(test, inner))
+        if fast.restarts:
+            self._restarts = True
+            other = ast.ExceptHandler(
+                ast.Call(ast.Name(OTHER_ITEM, ast.Load()), [], []), None, [ast.Pass()])
+            body = [ast.Try(body, [other], [], [])]
         out.append(self._if(whole, body))
         return out
 
@@ -408,8 +422,6 @@ class PyxGenerator:
         ``globals()``, come from ``site`` like ``exit``, or never be reached);
         Cython refuses to compile the module.
         """
-        if self.types.star_import:
-            return []
         read, bound = set(), set()
 
         def scan(table) -> None:
@@ -425,7 +437,10 @@ class PyxGenerator:
                 scan(child)
 
         scan(symtable.symtable(ast.unparse(tree), "<module>", "exec"))
-        known = set(dir(builtins)) - _SITE_BUILTINS
+        self._matches = not MATCH_HELPERS.isdisjoint(read)
+        if self.types.star_import:
+            return []
+        known = (set(dir(builtins)) - _SITE_BUILTINS) | MATCH_HELPERS
         return sorted(
             n for n in read - bound - known - self.declared
             if not (n.startswith("__") and n.endswith("__"))

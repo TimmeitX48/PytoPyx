@@ -125,6 +125,10 @@ class _ConstantFolder(ast.NodeTransformer):
         node.body = [self.visit(s) for s in node.body]
         return node
 
+    def visit_Expr(self, node: ast.Expr) -> ast.AST:
+        # "a" + "b" on a line of its own would turn into a docstring.
+        return node if isinstance(node.value, ast.BinOp) else self.generic_visit(node)
+
     def visit_BinOp(self, node: ast.BinOp) -> ast.AST:
         node = self.generic_visit(node)
         left, right = _const_value(node.left), _const_value(node.right)

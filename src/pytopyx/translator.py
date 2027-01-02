@@ -29,6 +29,7 @@ from .config import Config
 from .cythonsafe import free_sizeof
 from .generator import PyxGenerator
 from .inferencer import TypeInferencer
+from .matching import lower_match
 from .models import Annotation
 from .optimize import eliminate_dead_stores, fold_constants, iterative_loops
 from .prover import ProvenTypes
@@ -147,7 +148,7 @@ class Translator:
         )
         if path is not None:
             types.bind_resolver(ModuleResolver(path).collect(tree))
-        return types.infer(tree).signatures()
+        return types.infer(lower_match(tree)).signatures()
 
     def translate(
         self,
@@ -167,7 +168,10 @@ class Translator:
         # Keep the real path for resolving imports even when a build supplies
         # transformed source in memory.
         tree = self._parse(source) if source_text is None else ast.parse(source_text, str(source))
-        problems = [] if self.backend == "rust" else free_sizeof(tree)
+        problems: List[str] = []
+        if self.backend != "rust":
+            problems = free_sizeof(tree)
+            tree = lower_match(tree)
         self._log(f"parsed {source} ({len(tree.body)} top-level statements)")
 
         self.inferencer = self._new_inferencer()

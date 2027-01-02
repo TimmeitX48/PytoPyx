@@ -6,12 +6,14 @@ time the result is the same.  These cases differ, and :class:`Boxer` turns one
 operand into a Python object (``<object>(x)``) so that Python does the work:
 
 * integer arithmetic that could leave 64 bits (``hash(x) * 31``, ``i * i``);
-* ``//`` and ``%`` on doubles (``1.0 // 0.1`` is 9 in Python, 10 in C),
-  ``**``, shifts and bit operations;
+* ``//`` and ``%`` on doubles (``1.0 // 0.1`` is 9 in Python, 10 in C) and ``**``;
 * expressions that pick one of several values of different types: Cython
   converts them to a common C type, so ``max(0, x)`` would return ``0.0``;
 * a character, which is a number in C: only comparisons and a few methods
   use the number.
+
+A literal and the result of ``ord()`` are a C ``long``, which has 32 bits on
+Windows.  An operation that needs more gets a 64-bit operand.
 """
 
 from __future__ import annotations
@@ -20,15 +22,18 @@ import ast
 import re
 from typing import Dict, List, Optional, Set, Tuple
 
-from .arrays import HELPERS
+from .arrays import HELPERS as ARRAY_HELPERS
 from .libm import FLOAT_POWER, MAX_EXPONENT, PREFIX
 from .libm import HELPERS as MATH_HELPERS
 from .prover import (
     CHAR_METHODS,
+    _BIT_OPS,
     _CTYPE,
+    _ITEMS,
     INT64,
     MAX_EXACT,
     MAX_LEN,
+    SMALL,
     FunctionFacts,
     ProvenTypes,
     call_bounds,
@@ -38,9 +43,17 @@ from .prover import (
     hull,
     is_char_literal,
 )
+from .sequences import GET_ITEM
 
-#: Marker call, printed as ``<object>(...)`` by the generator.
+#: Marker calls, printed as ``<object>(...)`` and ``<Py_ssize_t>(...)`` by the generator.
 OBJECT_MARK = "__ptp_object__"
+WIDE_MARK = "__ptp_wide__"
+
+#: C-level kind of what the helpers return.
+HELPERS = {
+    **ARRAY_HELPERS, WIDE_MARK: "int",
+    **{f: "double" if _ITEMS[k] == "float" else "int" for k, f in GET_ITEM.items()},
+}
 
 #: Makes a string of a character where a cast would bind too weakly.
 CHAR_HELPER = "_ptp_char"
@@ -72,9 +85,11 @@ _NO_FACTS = FunctionFacts(None, "<module>")
 
 
 def boxed(node: ast.expr) -> ast.expr:
-    return ast.copy_location(
-        ast.Call(ast.Name(OBJECT_MARK, ast.Load()), [node], []), node
-    )
+    return _marked(node, OBJECT_MARK)
+
+
+def _marked(node: ast.expr, mark: str) -> ast.expr:
+    return ast.copy_location(ast.Call(ast.Name(mark, ast.Load()), [node], []), node)
 
 
 class Boxer(ast.NodeTransformer):
@@ -89,6 +104,8 @@ class Boxer(ast.NodeTransformer):
         self.chars = False
         #: calls of ``ord`` with an object, see ``ORD_HELPER``.
         self.ords: List[ast.Call] = []
+        #: items of bytes or of a list of floats are read.
+        self.items = False
 
     # -- characters ---------------------------------------------------------
     def _is_text(self, node: ast.AST) -> bool:
@@ -117,9 +134,18 @@ class Boxer(ast.NodeTransformer):
     def visit_Subscript(self, node):
         load = isinstance(node.ctx, ast.Load)
         char = load and self._is_char(node)
+        items = self._items_of(node)
         node.value = self._owner(node.value)
         node.slice = self.visit(node.slice)
+        if items is not None:
+            self.items = True
+            return ast.copy_location(ast.Call(
+                ast.Name(GET_ITEM[items], ast.Load()), [node.value, node.slice], []), node)
         return boxed(node) if char else node
+
+    def _items_of(self, node: ast.Subscript) -> Optional[str]:
+        kind = self.facts.kinds.get(getattr(node.value, "id", ""))
+        return kind if kind in _ITEMS else None
 
     def visit_Attribute(self, node):
         node.value = self._owner(node.value)
@@ -192,12 +218,6 @@ class Boxer(ast.NodeTransformer):
         node.target = self.visit(node.target)
         if node.value is not None:
             node.value = self.visit(node.value)
-        return node
-
-    def visit_match_case(self, node):  # patterns are not expressions
-        if node.guard is not None:
-            node.guard = self._test(node.guard)
-        node.body = self._stmts(node.body)
         return node
 
     # -- truth tests: mixed operand types are harmless there -------------------
@@ -309,7 +329,48 @@ class Boxer(ast.NodeTransformer):
                 boxed(x) if self._inexact(x) else x for x in parts
             ]
             node.left, node.comparators = parts[0], parts[1:]
+        if all(self.ckind(x) in ("double", "int") for x in parts):
+            node.left = self._c_literal(node.left)
+            node.comparators = [self._c_literal(x) for x in node.comparators]
         return node
+
+    def _c_literal(self, node: ast.expr) -> ast.expr:
+        """A literal of more than 32 bits is an object to Cython."""
+        n = const_int(node)
+        return _marked(node, WIDE_MARK) if n is not None and (
+            SMALL < abs(n) <= MAX_EXACT) else node
+
+    def _is_wide(self, node: ast.expr) -> bool:
+        """Has the C integer *node* 64 bits for certain?"""
+        if isinstance(node, ast.Name):
+            return self.facts.kinds.get(node.id) in ("index", "long")
+        if isinstance(node, ast.Call):
+            name = getattr(node.func, "id", "")
+            return name in (WIDE_MARK, "len") or (
+                name in ("min", "max") and all(map(self._is_wide, node.args)))
+        if isinstance(node, ast.BinOp):
+            shift = isinstance(node.op, (ast.LShift, ast.RShift))
+            return self._is_wide(node.left) or not shift and self._is_wide(node.right)
+        if isinstance(node, ast.UnaryOp):
+            return self._is_wide(node.operand)
+        if isinstance(node, ast.IfExp):
+            return self._is_wide(node.body) and self._is_wide(node.orelse)
+        return self._is_shape(node)
+
+    def _widen(self, node: ast.BinOp) -> None:
+        """Make C calculate *node* with enough bits."""
+        if not {self.ckind(node.left), self.ckind(node.right)} <= {"double", "int", "bint"}:
+            return
+        node.left, node.right = self._c_literal(node.left), self._c_literal(node.right)
+        if self.ckind(node) != "int":
+            return
+        left, right = self._interval(node.left), self._interval(node.right)
+        shift = isinstance(node.op, (ast.LShift, ast.RShift))
+        largest = max(map(abs, combine(left, node.op, right)))
+        if (largest > SMALL or shift and right[1] > 31) and not (
+            self._is_wide(node.left) or not shift and self._is_wide(node.right)
+        ):
+            node.left = _marked(node.left, WIDE_MARK)
 
     def _inexact(self, node: ast.expr) -> bool:
         """An int that may be no double (lengths are, for lack of memory)."""
@@ -350,6 +411,8 @@ class Boxer(ast.NodeTransformer):
                 node.right = boxed(node.right)
             else:
                 node.left = boxed(node.left)
+        else:
+            self._widen(node)
         return node
 
     def visit_UnaryOp(self, node):
@@ -380,6 +443,8 @@ class Boxer(ast.NodeTransformer):
                 else:
                     value = ast.BinOp(boxed(load), node.op, node.value)
                 return ast.copy_location(ast.Assign([t], value), node)
+            if self.ckind(node.value) == "int":
+                node.value = self._c_literal(node.value)
         elif isinstance(t, ast.Subscript) and self.ckind(t) == "double":
             if isinstance(node.op, (ast.Pow, ast.FloorDiv, ast.Mod)):
                 node.value = boxed(node.value)
@@ -402,6 +467,8 @@ class Boxer(ast.NodeTransformer):
             return True
         if "double" in (a, b):
             return False
+        if isinstance(op, _BIT_OPS) and a == b == "bint":
+            return False  # ``True & True`` is a bool
         if self._interval(left) is None or self._interval(right) is None:
             return False
         if isinstance(op, ast.Div):
@@ -420,6 +487,10 @@ class Boxer(ast.NodeTransformer):
         if isinstance(node, ast.Name):
             return self.facts.intervals.get(node.id)
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            if node.func.id == WIDE_MARK:
+                return self._interval(node.args[0])
+            if node.func.id == GET_ITEM["bytes"]:
+                return 0, 255
             if (
                 self.types.is_builtin(node.func.id)
                 and node.func.id not in self.facts.shadow
@@ -440,7 +511,7 @@ class Boxer(ast.NodeTransformer):
             r = self._interval(node.operand)
             if r is None or isinstance(node.op, ast.UAdd):
                 return r
-            return (-r[1] - 1, -r[0]) if isinstance(node.op, (ast.USub, ast.Invert)) else None
+            return (-r[1], -r[0]) if isinstance(node.op, ast.USub) else (~r[1], ~r[0])
         if isinstance(node, ast.BinOp) and self.ckind(node) == "int":
             a, b = self._interval(node.left), self._interval(node.right)
             return combine(a, node.op, b) if a and b else None
@@ -494,6 +565,8 @@ class Boxer(ast.NodeTransformer):
                     return HELPERS[f.id]
                 if f.id in MATH_HELPERS:
                     return "double"
+                if f.id in ("len", "ord") and self._interval(node) is not None:
+                    return "int"
                 if f.id in ("min", "max", "abs") and self._interval(node) is not None:
                     if all(self.ckind(a) == "int" for a in node.args):
                         return "int"
@@ -537,6 +610,8 @@ class Boxer(ast.NodeTransformer):
             if self._is_shape(node):
                 return "int"
             if isinstance(v, ast.Name) and v.id in kinds:
+                if kinds[v.id] in _ITEMS:
+                    return HELPERS[GET_ITEM[kinds[v.id]]]
                 ctype = _CTYPE[kinds[v.id]]
                 if "[" in ctype:
                     return "double" if "double" in ctype or "float" in ctype else "int"

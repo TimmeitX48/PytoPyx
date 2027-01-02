@@ -413,6 +413,9 @@ python -m pytopyx libs upgrade webview           # reinstall at the newest compa
   compiled wheel is preferred over a platform-independent "metawheel".
 * Versions whose `Requires-Python` excludes this Python are skipped, so an older
   version is installed if the newest one no longer supports it.
+* Versions withdrawn by their author ("yanked") are skipped, unless you ask for one
+  with `==`.
+* An upgrade that fails leaves the installed version as it was.
 * Packages that only ship an sdist (e.g. `proxy_tools`) are installed from the
   source tarball when it exposes a clear importable package directory.
 * Every `embed` build **auto-includes** the libs root (and re-collects the

@@ -279,7 +279,7 @@ numbers), the operand is written `<object>(x)`, so Python evaluates it.
 ### Arguments without annotations
 
 The type of an argument is not known in advance. A function that calculates with
-floating-point numbers gets a second body with C types and a check on entry:
+numbers gets a second body with C types and a check on entry:
 
 ```cython
 if type(size) is int and -9007199254740991 <= size <= 9007199254740991:
@@ -290,6 +290,42 @@ if type(size) is int and -9007199254740991 <= size <= 9007199254740991:
 The result is the same as in Python for all arguments. There is no second body
 for generators, for functions that contain other functions, `lambda` or
 `locals()`, and where it would gain nothing.
+
+### Integers
+
+Python ints have no limit, C ints have 64 bits. So an int is calculated in C only where
+its bounds are known, for example from `& 0xffffffff`, `% 65521` or the number of steps
+of the loop:
+
+```python
+def checksum(data):
+    a, b = 1, 0
+    for byte in data:
+        a = (a + byte) % 65521
+        b = (b + a) % 65521
+    return b << 16 | a
+```
+
+If the bounds depend on an argument, the second body runs for arguments below 2^31.
+Checksums, hashes, random number generators and sums run 50 to 200 times faster. A number
+without known bounds, like `d` in `while d * d <= n`, stays a Python int.
+
+### `bytes` and lists of floats in arguments
+
+A function that goes through the elements of an argument gets a body for `bytes` and one
+for lists of floats:
+
+```cython
+if type(data) is bytes:
+    ...  # data[i] is a C number
+...      # bytearray, lists, strings
+```
+
+* A list is checked on entry by its first element, every other element when it is read.
+  If one is not a `float`, the function starts over in the ordinary body. So there is
+  such a body only if the function changes nothing outside before that.
+* Sums and dot products of lists of floats run 20 to 40 times faster. Lists of ints use
+  the ordinary body.
 
 ### Characters of strings
 
@@ -371,9 +407,9 @@ PytoPyx in `DIR`.
 
 Measured (gcc, Python 3.12), no annotations needed: a sum of floats in a loop
 about 70x faster, the Mandelbrot set 55x, stepping a moving body 20x, Newton's
-method 8x. Integer code gains 1.5x to 4x. Method calls on a class whose
-attributes are annotated as `float` are 6x faster (1.2x with `--exact`). Code
-dominated by library calls gains nothing.
+method 8x. Loops over ints with known bounds gain 50x to 200x, other integer code
+1.5x to 4x. Method calls on a class whose attributes are annotated as `float` are 6x
+faster (1.2x with `--exact`). Code dominated by library calls gains nothing.
 
 ### Limits of compiled code
 
@@ -385,6 +421,10 @@ dominated by library calls gains nothing.
 * `def f[T](x: T)` is compiled without its type parameters. Generic classes
   (`class A[T]`), `type X = ...` and functions that use `T` in their body are
   reported before the build. Use `TypeVar` and `Generic` there.
+* `match` is written as `if`/`elif`: Cython does not compile it reliably.
+* `del x` is refused by Cython if a nested function uses `x`. The build names the
+  variable; write `x = None` instead.
+* In ordinary bodies Cython 3.3 returns `x` for `0 + x`, so `0 + -0.0` is `-0.0`.
 * `range(n)` with a typed counter raises `OverflowError` for `n` above 2**63.
 * The experimental Rust backend still types ints as `i64`, see below.
 

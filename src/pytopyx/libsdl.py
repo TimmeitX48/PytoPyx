@@ -32,22 +32,25 @@ Usage::
 from __future__ import annotations
 
 import hashlib
-import io
+import http.client
 import json
 import os
 import platform
 import posixpath
 import re
 import shutil
+import socket
 import sys
 import tarfile
 import time
 import urllib.error
 import urllib.request
 import zipfile
+import zlib
 from collections import deque
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Callable, Optional, Sequence
+from typing import Callable, Iterator, Optional, Sequence
 
 DEFAULT_INDEX = "https://pypi.org"
 LIBS_ENVVAR = "PYTOPYX_LIBS_DIR"
@@ -496,12 +499,16 @@ def _python_ok(upload: dict) -> bool:
 # ---- environment markers -------------------------------------------------
 
 
-_MARKER_OPS = ("==", "!=", ">=", "<=", ">", "<", "~=")
-_VERSION_LIKE = {"python_version", "python_full_version"}
+_MARKER_TOKEN = re.compile(
+    r"""\s*(?:(?P<op>[()]|===|[=!<>~]=|[<>]|(?:and|or|not|in)\b)"""
+    r"""|'(?P<single>[^']*)'|"(?P<double>[^"]*)"|(?P<name>[A-Za-z_][\w.]*))"""
+)
+_VERSION_LIKE = {"python_version", "python_full_version", "implementation_version"}
+_REVERSED = {"<": ">", ">": "<", "<=": ">=", ">=": "<="}
 
 
-def _marker_value(name: str) -> str:
-    n = name.strip().strip("'\"").lower()
+def _marker_value(n: str) -> "Optional[str]":
+    """Value of the variable *n*, None if there is no such variable."""
     if n == "extra":
         return "\x00-none\x00"  # never equal to a real extra
     if n == "python_version":
@@ -520,85 +527,110 @@ def _marker_value(name: str) -> str:
         return platform.release()
     if n == "platform_version":
         return platform.version()
-    if n == "implementation_name":
+    if n in ("implementation_name", "implementation_version"):
+        if n.endswith("version"):
+            return _python_version()
         return sys.implementation.name
     if n == "platform_python_implementation":
         return platform.python_implementation()
-    return ""
+    return None
 
 
-def _split_top(expr: str, sep: str) -> "list[str]":
-    depth = 0
-    start = 0
-    out = []
-    for i, ch in enumerate(expr):
-        if ch == "(":
-            depth += 1
-        elif ch == ")":
-            depth -= 1
-        elif depth == 0 and expr[i : i + len(sep)] == sep:
-            out.append(expr[start:i].strip())
-            start = i + len(sep)
-    out.append(expr[start:].strip())
-    return out
+class _Marker:
+    """Evaluates the condition of a dependency (PEP 508)."""
+
+    def __init__(self, text: str) -> None:
+        self.tokens: "list[tuple[str, str]]" = []
+        at, text = 0, text.rstrip()
+        while at < len(text):
+            m = _MARKER_TOKEN.match(text, at)
+            if m is None:
+                raise ValueError(text)
+            self.tokens.append((m.lastgroup or "", m[m.lastgroup or 0]))
+            at = m.end()
+
+    def _take(self, *ops: str) -> str:
+        """The next token if it is one of *ops*, else an empty string."""
+        if self.tokens and self.tokens[0][0] == "op" and self.tokens[0][1] in ops:
+            return self.tokens.pop(0)[1]
+        return ""
+
+    def value(self) -> bool:
+        out = self.any_of()
+        if self.tokens:
+            raise ValueError(self.tokens)
+        return out
+
+    def any_of(self) -> bool:
+        out = self.all_of()
+        while self._take("or"):
+            out = self.all_of() or out
+        return out
+
+    def all_of(self) -> bool:
+        out = self.one()
+        while self._take("and"):
+            out = self.one() and out
+        return out
+
+    def one(self) -> bool:
+        if self._take("("):
+            out = self.any_of()
+            if not self._take(")"):
+                raise ValueError("missing )")
+            return out
+        left = self._operand()
+        op = self._take("===", "==", "!=", ">=", "<=", "~=", ">", "<", "in", "not")
+        if not op or op == "not" and not self._take("in"):
+            raise ValueError("missing operator")
+        return _compare_marker(left, op, self._operand())
+
+    def _operand(self) -> "tuple[str, str]":
+        if not self.tokens or self.tokens[0][0] == "op":
+            raise ValueError("missing operand")
+        return self.tokens.pop(0)
 
 
-def _marker_atom(a: str) -> bool:
-    a = a.strip()
-    if not a:
-        return True
-    for op in _MARKER_OPS:
-        if op in a:
-            left, right = a.split(op, 1)
-            return _marker_cmp(left.strip(), op, right.strip().strip("'\""))
-    m = re.match(r"^(.+?)\s+(not in|in)\s+(.+)$", a)
-    if m:
-        lname, op, rlist = m.group(1), m.group(2), m.group(3).strip().strip("'\"").split(",")
-        lv = _marker_value(lname)
-        return lv not in [x.strip() for x in rlist] if op == "not in" else lv in [x.strip() for x in rlist]
-    return True
-
-
-def _marker_cmp(left: str, op: str, right: str) -> bool:
-    lv = _marker_value(left)
-    if left.strip().strip("'\"").lower() in _VERSION_LIKE:
-        c = _cmp(lv, right)
-    else:
-        c = (lv > right) - (lv < right)
-    if op == "==":
-        return lv == right
-    if op == "!=":
-        return lv != right
-    if op == ">=":
-        return c >= 0
-    if op == "<=":
-        return c <= 0
-    if op == ">":
-        return c > 0
-    if op == "<":
-        return c < 0
-    if op == "~=":
-        return _satisfies(f"~={right}", lv)
-    return True
+def _compare_marker(left: "tuple[str, str]", op: str, right: "tuple[str, str]") -> bool:
+    values = [_marker_value(text) if kind == "name" else text for kind, text in (left, right)]
+    a, b = values
+    if a is None or b is None:
+        return True  # an unknown variable
+    if op in ("in", "not"):
+        return (a in b) == (op == "in")
+    op = "==" if op == "===" else op
+    versions = not {left[1], right[1]}.isdisjoint(_VERSION_LIKE)
+    if versions or op not in ("==", "!=") and _VERSION.fullmatch(a) and _VERSION.fullmatch(b):
+        if right[0] == "name":
+            a, op, b = b, _REVERSED.get(op, op), a
+        return _satisfies(op + b, a)
+    return {
+        "==": a == b, "!=": a != b, "<": a < b, "<=": a <= b, ">": a > b, ">=": a >= b,
+    }.get(op, True)
 
 
 def env_marker(marker: str) -> bool:
     """True when a dependency marked *marker* applies to this environment.
 
-    Unknown variables/defaults resolve to True (be permissive); ``extra``
-    markers never apply (we never install extras).
+    Unknown variables and conditions that cannot be read count as true;
+    ``extra == ...`` never is (we never install extras).
     """
     marker = (marker or "").strip()
     if not marker:
         return True
-    return all(
-        [any([_marker_atom(a) for a in _split_top(o, " or ")]) for o in _split_top(marker, " and ")]
-    )
+    try:
+        return _Marker(marker).value()
+    except ValueError:
+        return True
 
 
 # ----------------------------------------------------------------------
 # network
 # ----------------------------------------------------------------------
+
+
+#: What a connection that breaks off may raise besides URLError.
+_BROKEN = (TimeoutError, socket.timeout, ConnectionError, http.client.HTTPException)
 
 
 def _http_json(url: str) -> "tuple[dict, bytes]":
@@ -610,6 +642,8 @@ def _http_json(url: str) -> "tuple[dict, bytes]":
         raise LibsError(f"server error {exc.code} for {url}") from exc
     except urllib.error.URLError as exc:
         raise LibsError(f"cannot reach {url}: {exc.reason}") from exc
+    except _BROKEN as exc:
+        raise LibsError(f"cannot reach {url}: {exc or type(exc).__name__}") from exc
     try:
         return json.loads(body), body
     except ValueError as exc:
@@ -639,6 +673,8 @@ def _download(url: str, dest: Path, expected_sha: "Optional[str]" = None) -> Non
         raise LibsError(f"server error {exc.code} for {url}") from exc
     except urllib.error.URLError as exc:
         raise LibsError(f"cannot reach {url}: {exc.reason}") from exc
+    except _BROKEN as exc:
+        raise LibsError(f"cannot reach {url}: {exc or type(exc).__name__}") from exc
     if expected_sha and h.hexdigest() != expected_sha:
         raise LibsError(f"checksum mismatch for {url}")
 
@@ -648,50 +684,81 @@ def _download(url: str, dest: Path, expected_sha: "Optional[str]" = None) -> Non
 # ----------------------------------------------------------------------
 
 
-def _unpack_wheel(wheel_path: Path, root: Path, dist: str, version: str) -> tuple:
-    """Extract *wheel_path* into *root* (flat site-packages layout).
+@contextmanager
+def _staging(root: Path, dist: str) -> "Iterator[Path]":
+    """An empty folder next to the libraries for unpacking *dist*."""
+    tmp = root / f".tmp-{dist}-{os.getpid()}"
+    shutil.rmtree(tmp, ignore_errors=True)
+    tmp.mkdir(parents=True)
+    try:
+        yield tmp
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _unpack_wheel(wheel_path: Path, tmp: Path, dist: str, version: str) -> tuple:
+    """Extract *wheel_path* into *tmp* (flat site-packages layout).
 
     Returns ``(files, dist_info)`` where *files* are the relative paths written
     and *dist_info* is the ``<dist>-<version>.dist-info`` directory name.
     """
-    tmp = root / f".tmp-{dist}-{os.getpid()}"
-    if tmp.exists():
-        shutil.rmtree(tmp)
-    tmp.mkdir(parents=True)
-    dist_info = ""
     files = []
-    try:
-        with zipfile.ZipFile(wheel_path) as zf:
-            names = zf.namelist()
-            dist_info = next(
-                iter([n for n in names if re.match(r"^[^/]+\.dist-info/$", n)]),
-                f"{dist}-{version}.dist-info/",
-            ).rstrip("/")
-            for item in names:
-                zi = zf.getinfo(item)
-                n = posixpath.normpath(item.replace("\\", "/"))
-                if not n or n.startswith("..") or posixpath.isabs(n) or zi.is_dir():
+    with zipfile.ZipFile(wheel_path) as zf:
+        names = zf.namelist()
+        dist_info = next(
+            iter([n for n in names if re.match(r"^[^/]+\.dist-info/$", n)]),
+            f"{dist}-{version}.dist-info/",
+        ).rstrip("/")
+        for item in names:
+            zi = zf.getinfo(item)
+            n = posixpath.normpath(item.replace("\\", "/"))
+            if not n or n.startswith("..") or posixpath.isabs(n) or zi.is_dir():
+                continue
+            mm = re.match(r"^[^/]+\.data/(purelib|platlib|scripts|data)/(.*)$", n)
+            if mm:
+                if mm.group(1) in ("scripts", "data"):
                     continue
-                mm = re.match(r"^[^/]+\.data/(purelib|platlib|scripts|data)/(.*)$", n)
-                if mm:
-                    if mm.group(1) in ("scripts", "data"):
-                        continue
-                    n = mm.group(2)
-                    if not n:
-                        continue
-                target = tmp / n
-                target.parent.mkdir(parents=True, exist_ok=True)
-                with zf.open(zi) as src, open(target, "wb") as out:
-                    shutil.copyfileobj(src, out)
-                files.append(n)
-        for f in files:
-            src = tmp / f
-            dst = root / f
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            dst.write_bytes(src.read_bytes())
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
+                n = mm.group(2)
+                if not n:
+                    continue
+            target = tmp / n
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with zf.open(zi) as src, open(target, "wb") as out:
+                shutil.copyfileobj(src, out)
+            files.append(n)
     return files, dist_info
+
+
+def _replace_files(root: Path, tmp: Path, files: "Sequence[str]", old: "Sequence[str]") -> None:
+    """Move *files* from *tmp* to *root* in place of the *old* ones.  If that
+    fails, everything is as before."""
+    backup = tmp.with_name(tmp.name + "-old")
+    shutil.rmtree(backup, ignore_errors=True)
+    saved, moved = [], []
+
+    def move(rel: str, source: Path, target: Path) -> None:
+        (target / rel).parent.mkdir(parents=True, exist_ok=True)
+        os.replace(source / rel, target / rel)
+
+    try:
+        for rel in dict.fromkeys([*(old or ()), *files]):
+            p = root / rel
+            if p.is_file() and p.resolve().is_relative_to(root.resolve()):
+                move(rel, root, backup)
+                saved.append(rel)
+        for rel in dict.fromkeys(files):  # an archive may list a file twice
+            move(rel, tmp, root)
+            moved.append(rel)
+    except OSError:
+        for rel in moved:
+            (root / rel).unlink(missing_ok=True)
+        for rel in saved:
+            move(rel, backup, root)
+        raise
+    finally:
+        shutil.rmtree(backup, ignore_errors=True)
+    for rel in saved:
+        _prune_empty(root, (root / rel).parent)
 
 
 def _remove_files(root: Path, files: "Sequence[str]") -> None:
@@ -726,14 +793,25 @@ def _wheel_rank(cand: tuple) -> tuple:
     return cand[1], cand[0]
 
 
+def _releases(info: dict, spec: "Optional[str]") -> "dict[str, list]":
+    """The versions that satisfy *spec* with their files.
+
+    A file its author has withdrawn ("yanked") only counts if *spec* asks for
+    that very version, like in pip."""
+    exact = re.fullmatch(r"\(?\s*={2,3}[^,*]+", (spec or "").strip()) is not None
+    return {
+        version: [u for u in uploads or () if exact or not u.get("yanked")]
+        for version, uploads in (info.get("releases") or {}).items()
+        if _satisfies(spec or "", version)
+    }
+
+
 def _pick_version(dist: str, info: dict, spec: str) -> "tuple[Optional[str], Optional[dict]]":
     """Choose the newest non-prerelease version with a usable wheel, and the
     most compatible wheel of that version.  Returns ``(version, file_entry)``."""
     cands = []
-    for version, uploads in info.get("releases", {}).items():
-        if not _satisfies(spec, version):
-            continue
-        for u in uploads or ():
+    for version, uploads in _releases(info, spec).items():
+        for u in uploads:
             if u.get("packagetype") != "bdist_wheel" or not _python_ok(u):
                 continue
             score = _compat_score(*_wheel_tags(u.get("filename", "")))
@@ -774,17 +852,17 @@ def _sdist_packages(members, dist: str, version: str) -> "tuple[str, set[str]]":
     return base, found[base]
 
 
-def _install_sdist(info: dict, root: Path, dist: str, version: str) -> "list[str]":
-    """Try to install *dist* from its source distribution (sdist).
+def _unpack_sdist(
+    uploads: "Sequence[dict]", root: Path, tmp: Path, dist: str, version: str
+) -> "list[str]":
+    """Extract the library from the source distribution (sdist) into *tmp*.
 
     Copies the packages found in ``{name}-{ver}/`` or ``{name}-{ver}/src/`` and
     the single modules its ``top_level.txt`` lists, but not ``setup.py``, tests
-    or documentation.  Returns the list of installed relative paths, empty when
+    or documentation.  Returns the list of relative paths written, empty when
     the sdist exposes no clearly importable package.  Only used when no
     compatible wheel exists.
     """
-    releases = info.get("releases") or {}
-    uploads = releases.get(version) or []
     sdist = next(
         iter([u for u in uploads if u.get("packagetype") == "sdist" and _python_ok(u)]),
         None,
@@ -811,8 +889,8 @@ def _install_sdist(info: dict, root: Path, dist: str, version: str) -> "list[str
                 rel = name[len(base):]
                 if not name.startswith(base) or rel.split("/")[0] not in wanted:
                     continue
-                target = root / rel
-                if not target.resolve().is_relative_to(root.resolve()):
+                target = tmp / rel
+                if not target.resolve().is_relative_to(tmp.resolve()):
                     continue
                 raw = tf.extractfile(members[name])
                 if raw is None:
@@ -913,24 +991,25 @@ def fetch(
                 on_progress("resolve", dist)
             info = _fetch_json(base, dist)
             version, fe = _pick_version(dist, info, spec if spec else None)
+            old_files = (known or {}).get("files") or []
             if version is None or fe is None:
                 sdist_files: "list[str]" = []
                 sdist_version: "Optional[str]" = None
-                for cand_version in sorted(
-                    [v for v in info.get("releases", {}) if _satisfies(spec, v)],
-                    key=_ver_parts,
-                    reverse=True,
-                ):
+                releases = _releases(info, spec)
+                for cand_version in sorted(releases, key=_ver_parts, reverse=True):
                     sdist_version = cand_version
-                    sdist_files = _install_sdist(info, root, dist, cand_version)
-                    if sdist_files:
-                        break
+                    try:
+                        with _staging(root, dist) as tmp:
+                            sdist_files = _unpack_sdist(
+                                releases[cand_version], root, tmp, dist, cand_version)
+                            if sdist_files:
+                                _replace_files(root, tmp, sdist_files, old_files)
+                                break
+                    except (OSError, EOFError, tarfile.TarError, zlib.error) as exc:
+                        raise LibsError(f"{dist}: cannot unpack sdist: {exc}") from exc
                 if sdist_files:
                     if on_progress:
                         on_progress("fetch", f"{dist} {sdist_version} (sdist)")
-                    old = packages.pop(dist, None)
-                    if old:
-                        _remove_files(root, old.get("files"))
                     packages[dist] = {
                         "version": sdist_version,
                         "sha256": "",
@@ -944,7 +1023,7 @@ def fetch(
                     if with_deps:
                         meta = _metadata(base, dist, sdist_version, info)
                         for name, dep_spec, marker in _requires_of(meta):
-                            if not env_marker(marker) or "extra" in marker:
+                            if not env_marker(marker):
                                 continue
                             queue.append((import_to_dist(name.split("[", 1)[0]), dep_spec))
                     continue
@@ -968,11 +1047,10 @@ def fetch(
             dl = root / f".dl-{dist}-{os.getpid()}.whl"
             try:
                 _download(fe["url"], dl, sha)
-                old = packages.pop(dist, None)
-                if old:
-                    _remove_files(root, old.get("files"))
-                files, dist_info = _unpack_wheel(dl, root, dist, version)
-            except (OSError, zipfile.BadZipFile) as exc:
+                with _staging(root, dist) as tmp:
+                    files, dist_info = _unpack_wheel(dl, tmp, dist, version)
+                    _replace_files(root, tmp, files, old_files)
+            except (OSError, EOFError, zipfile.BadZipFile, zlib.error) as exc:
                 raise LibsError(f"{dist}: cannot unpack wheel: {exc}") from exc
             finally:
                 dl.unlink(missing_ok=True)
@@ -990,9 +1068,6 @@ def fetch(
                 meta = _metadata(base, dist, version, info)
                 for name, dep_spec, marker in _requires_of(meta):
                     if not env_marker(marker):
-                        continue
-                    # extras never installed
-                    if "extra" in marker:
                         continue
                     queue.append((import_to_dist(name.split("[", 1)[0]), dep_spec))
         manifest["target"] = _target()

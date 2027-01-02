@@ -49,10 +49,6 @@ class TestVerbatim:
             "if 0:\n    import a\nelse:\n    import b",
             "def f():\n    if False:\n        yield",
             "@dec(1)\nclass A:\n    x: int = 1",
-            pytest.param(
-                "match x:\n    case {'k': v, **rest} if v:\n        pass\n    case -1 | [_, *_]:\n        pass",
-                marks=pytest.mark.skipif(sys.version_info < (3, 10), reason="match"),
-            ),
             "def f(a: 'T', /, b: int=1, *c: str, d: bool=True, **e: dict) -> None:\n    pass",
             "with a as b, c:\n    pass",
             "x = (-1) ** n",

@@ -52,9 +52,13 @@ class CythonBackend(Backend):
 
     def generate(self, source_tree, annotations: List[Annotation]) -> str:
         from .generator import PyxGenerator
+        from .matching import lower_match
         from .prover import ProvenTypes
 
-        types = self._types or ProvenTypes(cross_module=False).infer(source_tree)
+        types = self._types
+        if types is None:
+            source_tree = lower_match(source_tree)
+            types = ProvenTypes(cross_module=False).infer(source_tree)
         return PyxGenerator(types).generate(source_tree)
 
 
