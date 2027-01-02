@@ -20,7 +20,7 @@ python -m pytopyx [SUBCOMMAND] [POSITIONAL ARGS] [FLAGS]
 ```
 
 - The **default (no subcommand)** is the *translator* (`python -m pytopyx in.py out.pyx`).
-- The subcommands are `build`, `embed`, `compilers`, `install`, `libs`, `gui`, and `clean-temp`.
+- The subcommands are `build`, `embed`, `compilers`, `install`, `libs`, `gui`, `clean-temp`, and `clean-cache`.
 
 You can also run the legacy root wrapper `python translator.py ...` with the
 same translator arguments.
@@ -53,6 +53,7 @@ same translator arguments.
 | `libs`        | list / remove / upgrade installed libraries                    |
 | `gui`         | open the window (only in the Windows download)                  |
 | `clean-temp`  | remove temp dirs left by interrupted builds                     |
+| `clean-cache` | delete the build cache                                          |
 
 Environment variables that influence behaviour are listed beside the flags
 they complement.
@@ -83,7 +84,7 @@ python -m pytopyx input.py output.pyx --config external.json
 | Flag | Meaning |
 |------|---------|
 | `INPUT.py` | input Python source file (positional, required) |
-| `OUTPUT.pyx` | output `.pyx` file; defaults to `<input>.pyx` (positional) |
+| `OUTPUT.pyx`, `-o`, `--output` | output `.pyx` file; defaults to `<input>.pyx` (positional) |
 | `--no-write` | run the analysis and report, but write no file |
 | `--log LOG` | detailed log file; defaults to `<output>.log` |
 | `--no-log` | do not write a detailed log file at all |
@@ -296,7 +297,8 @@ genuinely new work (file copy, linking) instead of re-deriving known outputs.
 
 - Location: `%LOCALAPPDATA%\pytopyx\cc`, or `PYTOPYX_CCACHE_DIR` to override.
 - Keys: SHA-256 of each step's inputs (content digests, not paths).
-- GC: entries older than 30 days are swept automatically on subsequent builds.
+- GC: once a day a build removes the entries not used for 30 days and, above
+  1 GB, those unused for longest. `pytopyx clean-cache` deletes the whole cache.
 - `--no-ccache` forces a from-scratch build (useful to measure cold builds,
   or when a toolchain change should not be trusted to cache entries).
 - The compiler fingerprint (path, size/mtime, `-dumpversion`) is part of the
@@ -504,7 +506,8 @@ How the frontend reaches the assets:
   multi-pak apps should use `--assets-mode extract`.
 - **`--assets-mode extract`.** A fallback for frontends glued to `file://`
   URLs: the paks are read through `unvpk.dll` and materialized into a per-run
-  temp folder, whose `file://` URI is returned instead.
+  temp folder, whose `file://` URI is returned instead. The folder is deleted
+  when the program ends; if the program was killed, the next start deletes it.
 - **`--assets-mode none`.** No paking, no runtime module — the original
   `--data` behavior.
 

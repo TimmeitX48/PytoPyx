@@ -264,6 +264,8 @@ class Translator:
             raise SyntaxError(
                 f"cannot parse {path}: {exc.msg} (line {exc.lineno})"
             ) from exc
+        except ValueError as exc:  # null bytes, before Python 3.12
+            raise SyntaxError(f"cannot parse {path}: {exc}") from exc
 
     # ------------------------------------------------------------------
     # Output helpers

@@ -8,6 +8,7 @@ invalidation rules without invoking Cython / a C compiler.
 
 from __future__ import annotations
 
+import ast
 import sys
 import types
 from pathlib import Path
@@ -268,3 +269,22 @@ def test_link_cache_roundtrip(tmp_path, monkeypatch):
     out.unlink()
     cc._link_embed_cached(compiler, main_c, [obj1, obj2], out, py)
     assert len(calls) == 3
+
+
+def test_every_module_of_the_translator_is_in_the_key():
+    root = cache._pkg_root()
+    found, todo = set(), ["translator.py"]
+    while todo:
+        name = todo.pop()
+        if name in found:
+            continue
+        found.add(name)
+        for node in ast.walk(ast.parse((root / name).read_bytes())):
+            if isinstance(node, ast.ImportFrom) and node.level:
+                folder = (root / name).parents[node.level - 1]
+                base = folder.joinpath(*(node.module or "").split("."))
+                files = [base.with_suffix(".py")] if node.module else []
+                files += [base / f"{a.name}.py" for a in node.names]
+                todo += [f.relative_to(root).as_posix() for f in files if f.is_file()]
+    found.remove("rustgen.py")  # not used by embed
+    assert found <= set(cache._TRANSLATE_IMPL)

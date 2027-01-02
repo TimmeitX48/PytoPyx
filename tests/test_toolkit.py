@@ -7,13 +7,16 @@ Cython, so they run in the fast unit job.
 
 from __future__ import annotations
 
+import os
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
 
 from pytopyx.compilers.discovery import PythonEnv
 from pytopyx.compilers.toolkit import (
+    _ccache_gc,
     _ccache_get,
     _ccache_key,
     _ccache_put,
@@ -162,6 +165,47 @@ class TestCompileCache:
         _ccache_put("o", "k", src)
         assert (_ccache_get("o", "k") == tmp_path / "cc" / "o" / "k")
         assert (_ccache_get("o", "k")).read_bytes() == b"obj"
+
+
+class TestCacheSweep:
+    @pytest.fixture(autouse=True)
+    def root(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("PYTOPYX_CCACHE_DIR", str(tmp_path / "cc"))
+        return tmp_path / "cc"
+
+    @staticmethod
+    def _entry(root, name, age_days, kind="o", size=10):
+        path = root / kind / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"x" * size)
+        used = time.time() - age_days * 86400
+        os.utime(path, (used, used))
+        return path
+
+    def test_removes_old_entries_but_not_program_lists(self, root):
+        old, new = self._entry(root, "old", 40), self._entry(root, "new", 1)
+        programs = self._entry(root, "list", 40, kind="programs")
+        assert _ccache_gc() == 1
+        assert not old.exists() and new.exists() and programs.exists()
+
+    def test_keeps_the_size_limit(self, root):
+        entries = [self._entry(root, str(age), age) for age in (3, 2, 1)]
+        assert _ccache_gc(max_bytes=20) == 1
+        assert [e.exists() for e in entries] == [False, True, True]
+
+    def test_used_entry_stays(self, root):
+        entry = self._entry(root, "k", 40)
+        assert _ccache_get("o", "k") == entry
+        assert _ccache_gc() == 0
+
+    def test_a_single_build_sweeps_once_a_day(self, root, tmp_path):
+        src = self._entry(tmp_path, "src", 40)
+        old = self._entry(root, "old", 40)
+        _ccache_put("o", "k", src)
+        assert not old.exists() and (root / "o" / "k").exists()
+        again = self._entry(root, "again", 40)
+        _ccache_put("o", "k2", src)
+        assert again.exists()
 
 
 class TestPxdDigest:

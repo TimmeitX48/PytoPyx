@@ -130,8 +130,8 @@ _CACHE_DIR = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "pytopyx"
 # tests and CI).  A cold build hashes only (~fast); a warm build copies the
 # cached artifacts back instead of re-running Cython / the C compiler.
 _CCACHE_MAX_AGE_DAYS = 30
-_CCACHE_GC_EVERY = 200
-_ccache_writes = 0
+_CCACHE_MAX_BYTES = 2**30
+_CCACHE_GC_INTERVAL = 86400  # seconds
 
 
 def _ccache_root() -> Path:
@@ -153,13 +153,18 @@ def _ccache_key(*parts: "str | bytes") -> str:
 def _ccache_get(kind: str, key: str) -> "Optional[Path]":
     """Path of a cached artifact ``<kind>/<key>``, or None on a miss."""
     cached = _ccache_root() / kind / key
-    return cached if cached.is_file() else None
+    if not cached.is_file():
+        return None
+    try:
+        os.utime(cached)  # the sweep removes what was not used for long
+    except OSError:
+        pass
+    return cached
 
 
 def _ccache_put(kind: str, key: str, src: Path) -> Path:
     """Store *src* as ``<kind>/<key>`` atomically (safe under parallel
-    builds).  Periodically sweeps stale cache entries."""
-    global _ccache_writes
+    builds).  Sweeps the cache once a day."""
     kind_dir = _ccache_root() / kind
     kind_dir.mkdir(parents=True, exist_ok=True)
     dest = kind_dir / key
@@ -168,7 +173,7 @@ def _ccache_put(kind: str, key: str, src: Path) -> Path:
     # overwrite each other's tmp and the loser's os.replace fails.
     tmp = kind_dir / f".{key}.tmp{os.getpid()}.{threading.get_ident()}"
     try:
-        shutil.copy2(src, tmp)
+        shutil.copyfile(src, tmp)
     except OSError:
         try:
             tmp.unlink(missing_ok=True)
@@ -195,30 +200,76 @@ def _ccache_put(kind: str, key: str, src: Path) -> Path:
         tmp.unlink(missing_ok=True)
     except OSError:
         pass
-    _ccache_writes += 1
-    if _ccache_writes % _CCACHE_GC_EVERY == 0:
+    if _ccache_gc_due():
         _ccache_gc()
     return placed
 
 
-def _ccache_gc(max_age_days: int = _CCACHE_MAX_AGE_DAYS) -> int:
-    """Remove cache entries old enough that keeping them is not worth the disk
-    space.  Returns how many were removed; never raises."""
-    removed = 0
-    cutoff = time.time() - max_age_days * 86400
-    root = _ccache_root()
-    for kind_dir in root.glob("*"):
-        if not kind_dir.is_dir():
+def _ccache_gc_due() -> bool:
+    """True once a day.  The time of the last sweep is that of a file, because
+    most builds store only a few entries before their process ends."""
+    marker = _ccache_root() / "last-sweep"
+    try:
+        if time.time() - marker.stat().st_mtime < _CCACHE_GC_INTERVAL:
+            return False
+    except OSError:
+        pass
+    try:
+        marker.touch()
+    except OSError:
+        return False
+    return True
+
+
+def _ccache_entries() -> "list[tuple[float, int, Path]]":
+    """Time of the last use, size and path of every entry.  ``programs`` is
+    left out: these lists of built programs cannot be made again."""
+    entries = []
+    for kind_dir in _ccache_root().glob("*"):
+        if kind_dir.name == "programs" or not kind_dir.is_dir():
             continue
         for entry in kind_dir.iterdir():
-            if not entry.is_file():
-                continue
             try:
-                if entry.stat().st_mtime < cutoff:
-                    entry.unlink()
-                    removed += 1
+                info = entry.stat()
             except OSError:
                 continue
+            if entry.is_file():
+                entries.append((info.st_mtime, info.st_size, entry))
+    return entries
+
+
+def clean_cache() -> "tuple[int, int]":
+    """Delete every cache entry.  Returns how many and their size in bytes."""
+    removed = size = 0
+    for _, entry_size, entry in _ccache_entries():
+        try:
+            entry.unlink()
+        except OSError:
+            continue
+        removed += 1
+        size += entry_size
+    return removed, size
+
+
+def _ccache_gc(
+    max_age_days: int = _CCACHE_MAX_AGE_DAYS, max_bytes: int = _CCACHE_MAX_BYTES
+) -> int:
+    """Remove entries not used for *max_age_days*, then the ones unused for
+    longest until the rest fits into *max_bytes*.  Returns how many were
+    removed; never raises."""
+    removed = 0
+    cutoff = time.time() - max_age_days * 86400
+    entries = sorted(_ccache_entries(), key=lambda e: e[0])
+    total = sum(size for _, size, _ in entries)
+    for used, size, entry in entries:
+        if used >= cutoff and total <= max_bytes:
+            break
+        try:
+            entry.unlink()
+        except OSError:
+            continue
+        removed += 1
+        total -= size
     return removed
 
 

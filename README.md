@@ -160,6 +160,7 @@ python -m pytopyx [SUBCOMMAND] [POSITIONAL ARGS] [FLAGS]
 | `pytopyx libs list` | list, remove or upgrade installed libraries |
 | `pytopyx gui` | open the window (only in the Windows download) |
 | `pytopyx clean-temp` | remove temp folders left by interrupted builds |
+| `pytopyx clean-cache` | delete the build cache |
 
 All flags, dependency collection, the build cache and protected assets are described in
 [docs/commands.md](docs/commands.md).

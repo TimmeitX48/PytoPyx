@@ -30,7 +30,7 @@ from .compilers import (
     module_stem,
 )
 from .config import Config, ConfigError
-from .compilers.toolkit import _STALE_WORK_AGE_DAYS, cleanup_temp_dirs
+from .compilers.toolkit import _STALE_WORK_AGE_DAYS, clean_cache, cleanup_temp_dirs
 from . import libsdl
 from .loggers import setup_logger
 from .translator import Translator
@@ -61,6 +61,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
         nargs="?",
         default=None,
         help="output .pyx file (defaults to <input>.pyx)",
+    )
+    parser.add_argument(
+        "-o",
+        "--output",
+        metavar="OUTPUT.pyx",
+        default=None,
+        help="the same as the second argument",
     )
     parser.add_argument(
         "--no-write",
@@ -198,6 +205,9 @@ def _cmd_compilers() -> int:
 
 def _cmd_build(argv: "list[str]") -> int:
     args = build_cmd_parser().parse_args(argv)
+    if not Path(args.source).exists():
+        print(f"error: source file not found: {args.source}", file=sys.stderr)
+        return 1
 
     compiler = _pick_compiler(args, "build")
     if compiler is None:
@@ -209,7 +219,7 @@ def _cmd_build(argv: "list[str]") -> int:
             obfuscate=args.obfuscate,
             cache=not args.no_ccache,
         )
-    except CompilerError as exc:
+    except (CompilerError, OSError, SyntaxError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
@@ -253,7 +263,7 @@ def _cmd_rust(argv: "list[str]") -> int:
     args = rust_cmd_parser().parse_args(argv)
     try:
         out = build_rust(args.source, args.out, prefer=args.prefer)
-    except CompilerError as exc:
+    except (CompilerError, OSError, SyntaxError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     print(f"PytoPyx rust: built {out}")
@@ -536,6 +546,18 @@ def _cmd_clean_temp(argv: "list[str]") -> int:
     return 0
 
 
+def _cmd_clean_cache(argv: "list[str]") -> int:
+    parser = argparse.ArgumentParser(
+        prog="pytopyx clean-cache",
+        description="delete the build cache; the next build compiles everything again",
+    )
+    _add_version(parser)
+    parser.parse_args(argv)
+    removed, size = clean_cache()
+    print(f"PytoPyx clean-cache: removed {removed} file(s), {size / 2**20:.0f} MB")
+    return 0
+
+
 def _cmd_embed(argv: "list[str]") -> int:
     args = build_embed_parser().parse_args(argv)
 
@@ -584,7 +606,7 @@ def _cmd_embed(argv: "list[str]") -> int:
             jobs=args.jobs,
             cache=not args.no_ccache,
         )
-    except CompilerError as exc:
+    except (CompilerError, OSError, SyntaxError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
@@ -741,13 +763,27 @@ def main(argv: "list[str] | None" = None) -> int:
         return _cmd_gui(args_list[1:])
     if args_list and args_list[0] == "clean-temp":
         return _cmd_clean_temp(args_list[1:])
+    if args_list and args_list[0] == "clean-cache":
+        return _cmd_clean_cache(args_list[1:])
     if args_list[:1] == ["obfuscate"] or any(
-            a in ("--level", "-o", "--output") or a.startswith("--level=") for a in args_list):
+            a == "--level" or a.startswith("--level=") for a in args_list):
         from .obfuscate import main as obfuscate_main
         return obfuscate_main(args_list[1:] if args_list[0] == "obfuscate" else args_list)
-    args = build_arg_parser().parse_args(args_list)
+    parser = build_arg_parser()
+    args = parser.parse_args(args_list)
+    if args.output is not None:
+        if args.dest is not None:
+            parser.error("the output file is given twice")
+        args.dest = args.output
 
     source = Path(args.source)
+    if source.is_dir():
+        print(f"error: {source} is a folder; use 'pytopyx obfuscate' to obfuscate "
+              "a project or pass a .py file", file=sys.stderr)
+        return 1
+    if not source.exists():
+        print(f"error: source file not found: {source}", file=sys.stderr)
+        return 1
     if args.dest:
         dest = Path(args.dest)
     else:
@@ -780,10 +816,12 @@ def main(argv: "list[str] | None" = None) -> int:
         enable_cdef_class=not args.no_cdef_class,
         trust_annotations=not args.exact,
     )
-    if args.no_write:
-        annotations = translator.translate(source, config=config)
-    else:
-        annotations = translator.translate(source, dest, config=config)
+    try:
+        annotations = translator.translate(
+            source, None if args.no_write else dest, config=config)
+    except (OSError, SyntaxError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
 
     stats = _count(annotations)
 

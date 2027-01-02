@@ -487,3 +487,64 @@ def test_gui_command(tmp_path, monkeypatch, capsys):
     window.write_bytes(b"")
     assert cli.main(["gui", str(tmp_path / "app.py")]) == 0
     assert started == [[str(window.resolve()), str((tmp_path / "app.py").resolve())]]
+
+
+# ----------------------------------------------------------------------
+# mistakes on the command line
+# ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("flag", ["-o", "--output"])
+def test_cli_output_flag_translates(cli_input, tmp_path, flag):
+    dest = tmp_path / "out.pyx"
+    assert main([str(cli_input), flag, str(dest), "--no-log"]) == 0
+    assert "cpdef double add" in dest.read_text(encoding="utf-8")
+
+
+def test_cli_output_given_twice(cli_input, tmp_path):
+    with pytest.raises(SystemExit):
+        main([str(cli_input), str(tmp_path / "a.pyx"), "-o", str(tmp_path / "b.pyx")])
+
+
+def test_cli_level_still_obfuscates(cli_input, tmp_path):
+    dest = tmp_path / "protected"
+    assert main([str(cli_input), "-o", str(dest), "--level", "basic", "--no-test"]) == 0
+    assert (dest / "input.py").is_file()
+
+
+def test_cli_folder_is_not_translated(tmp_path, capsys):
+    assert main([str(tmp_path), "-o", str(tmp_path / "out")]) == 1
+    assert "pytopyx obfuscate" in capsys.readouterr().err
+    assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize("command", [[], ["build"], ["embed"]])
+@pytest.mark.parametrize("text, message", [
+    (None, "source file not found"), ("def f(:\n", "cannot parse")])
+def test_cli_reports_bad_source(tmp_path, monkeypatch, capsys, command, text, message):
+    import pytopyx.cli as cli
+
+    compiler = Compiler("gcc", "fake", tmp_path / "gcc.exe")
+    monkeypatch.setattr(cli, "_pick_compiler", lambda *args: compiler)
+    source = tmp_path / "bad.py"
+    if text is not None:
+        source.write_text(text, encoding="utf-8")
+    if command == ["embed"] and text is not None and sys.platform != "win32":
+        pytest.skip("embed works on Windows")
+    out = ["-o", str(tmp_path / "out")] if command else []
+    assert main([*command, str(source), *out]) == 1
+    error = capsys.readouterr().err
+    assert message in error and "Traceback" not in error
+    if text is None:
+        assert not list(tmp_path.iterdir())
+
+
+def test_cli_clean_cache(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("PYTOPYX_CCACHE_DIR", str(tmp_path))
+    for kind in ("o", "programs"):
+        (tmp_path / kind).mkdir()
+        (tmp_path / kind / "entry").write_bytes(b"x")
+    assert main(["clean-cache"]) == 0
+    assert "removed 1 file(s)" in capsys.readouterr().out
+    assert not (tmp_path / "o" / "entry").exists()
+    assert (tmp_path / "programs" / "entry").exists()

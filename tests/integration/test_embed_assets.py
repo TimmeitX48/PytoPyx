@@ -224,6 +224,31 @@ class TestGeneratedAssetsModule:
         assert (root / "frontend" / "sub" / "data.bin").read_bytes() == b"\x00\x01\x02" * 100
         assert (root / "frontend" / "empty.txt").read_bytes() == b""
         assert mod.start() == uri  # cached
+        mod.stop()
+        assert not root.exists()
+
+    def test_extracted_files_are_deleted(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("PYTOPYX_ASSETS_DIR", str(self._make_resources()))
+        monkeypatch.setenv("TEMP", str(tmp_path))
+        monkeypatch.setenv("TMP", str(tmp_path))
+        module = self._load(_scratch(), "extract").__file__
+        code = (
+            "import os, runpy, sys\n"
+            "print(os.getpid(), runpy.run_path(sys.argv[1])['start'](), flush=True)\n"
+            "if sys.argv[2] == 'kill': os._exit(0)\n"
+        )
+
+        def run(how):
+            result = subprocess.run([sys.executable, "-c", code, module, how],
+                                    capture_output=True, text=True, check=True)
+            assert "file://" in result.stdout
+            return sorted(p.name for p in tmp_path.glob("pytopyx_assets_*"))
+
+        running = tmp_path / f"pytopyx_assets_{os.getpid()}"
+        running.mkdir()
+        assert run("exit") == [running.name]
+        assert len(run("kill")) == 2
+        assert run("exit") == [running.name]  # also what the killed one left
 
     def test_resolve_reads_from_the_archive(self, monkeypatch):
         monkeypatch.setenv("PYTOPYX_ASSETS_DIR", str(self._make_resources()))

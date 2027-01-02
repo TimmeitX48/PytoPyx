@@ -49,6 +49,7 @@ _TRANSLATE_IMPL = (
     "translator.py",
     "inferencer.py",
     "prover.py",
+    "strings.py",
     "arrays.py",
     "dense.py",
     "libm.py",
