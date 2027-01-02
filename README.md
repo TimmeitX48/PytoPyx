@@ -222,8 +222,8 @@ To sign both programs, set `PYTOPYX_SIGN` to the certificate options of `signtoo
 for example `/sha1 THUMBPRINT`.
 
 `python exe\pack.py` packs `dist\pytopyx` for a release. GitHub Actions does all of this
-for a tag like `v2.6.2`: once it is pushed, it builds and tries the programs, publishes the
-release with the text of `release_note.md` and the package on PyPI.
+for a tag like `v2.6.2`: once it is pushed, it runs the tests, builds and tries the programs,
+then publishes the release with the text of `release_note.md` and the package on PyPI.
 
 Flags: `-SkipFrontend`, `-SkipRust` (reuse `appkit.pyd`), `-SkipPython` (stop
 after `appkit.pyd`), `-Smoke` (also open the real window in a test).

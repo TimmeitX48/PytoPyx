@@ -7,6 +7,7 @@ on:
   pull_request:
     paths-ignore: ["**.md", "docs/**", "LICENSE"]
   workflow_dispatch:
+  workflow_call:  # by release.yml
 
 jobs:
   lint:

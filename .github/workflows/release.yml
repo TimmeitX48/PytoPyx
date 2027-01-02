@@ -9,7 +9,14 @@ on:
   workflow_dispatch:
 
 jobs:
+  tests:
+    if: github.ref_type == 'tag'
+    uses: ./.github/workflows/ci.yml
+
   release:
+    needs: tests
+    # Without a tag the tests are skipped here, ci.yml runs them by itself.
+    if: ${{ !failure() && !cancelled() }}
     runs-on: windows-latest
     permissions:
       contents: write
@@ -24,7 +31,8 @@ jobs:
         run: |
           $version = python -c "import sys; sys.path.insert(0, 'src'); from pytopyx import __version__; print(__version__)"
           if ("v$version" -ne $env:GITHUB_REF_NAME) { throw "the version is $version" }
-      - run: pip install -e ".[embed]"
+      - name: Install what the archive contains
+        run: pip install -e ".[embed]" pygments
       - name: Build the programs
         run: python exe/build.py
       - name: Pack the archive
