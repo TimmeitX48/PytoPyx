@@ -1,0 +1,60 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+    # Changes of the build itself are tried without a release.
+    branches: [master]
+    paths: ["exe/**", ".github/workflows/release.yml"]
+  workflow_dispatch:
+
+jobs:
+  release:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Compare the tag with the version
+        if: github.ref_type == 'tag'
+        run: |
+          $version = python -c "import sys; sys.path.insert(0, 'src'); from pytopyx import __version__; print(__version__)"
+          if ("v$version" -ne $env:GITHUB_REF_NAME) { throw "the version is $version" }
+      - run: pip install -e ".[embed]"
+      - name: Build the programs
+        run: python exe/build.py
+      - name: Pack the archive
+        run: python exe/pack.py
+      - name: Try the programs of the archive
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          Expand-Archive (Get-Item dist/release-*/*.zip) $env:RUNNER_TEMP/archive
+          $pytopyx = (Get-Item $env:RUNNER_TEMP/archive/*/pytopyx.exe).FullName
+          Set-Location $env:RUNNER_TEMP
+          "print(sum(i * 0.5 for i in range(10)))" | Set-Content main.py
+          & $pytopyx --version
+          & $pytopyx build main.py -o module
+          & $pytopyx embed main.py -o program
+          $result = & (Get-ChildItem program -Recurse -Filter main.exe).FullName
+          if ($result -ne "22.5") { throw "the built program printed $result" }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release
+          path: dist/release-*
+      # A release made with the token of a workflow starts no other workflows.
+      - name: Publish the release, then the package on PyPI
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release view $env:TAG *> $null
+          if ($LASTEXITCODE -eq 0) { "$env:TAG is already published"; exit 0 }
+          $PSNativeCommandUseErrorActionPreference = $true
+          $folder = Get-Item dist/release-*
+          gh release create $env:TAG (Get-Item $folder/*.zip).FullName --verify-tag --title "PytoPyx $($env:TAG.TrimStart('v'))" --notes-file $folder/release_note.md
+          gh workflow run publish.yml --ref $env:TAG

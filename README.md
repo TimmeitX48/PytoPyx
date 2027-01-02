@@ -221,6 +221,10 @@ Node.js, Rust and a C compiler):
 To sign both programs, set `PYTOPYX_SIGN` to the certificate options of `signtool`,
 for example `/sha1 THUMBPRINT`.
 
+`python exe\pack.py` packs `dist\pytopyx` for a release. GitHub Actions does all of this
+for a tag like `v2.6.2`: once it is pushed, it builds and tries the programs, publishes the
+release with the text of `release_note.md` and the package on PyPI.
+
 Flags: `-SkipFrontend`, `-SkipRust` (reuse `appkit.pyd`), `-SkipPython` (stop
 after `appkit.pyd`), `-Smoke` (also open the real window in a test).
 
@@ -573,7 +577,8 @@ PytoPyx/
 │   └── integration/test_embed.py            # real exe build (embed) checks
 ├── exe/                     # PytoPyx built with itself
 │   ├── entry.py             # pytopyx.exe entry point
-│   └── build.py             # dist\pytopyx: both programs in one folder
+│   ├── build.py             # dist\pytopyx: both programs in one folder
+│   └── pack.py              # archive and notes of a release
 ├── gui/                     # desktop GUI (self-hosting)
 │   ├── entry.py             # pytopyx-gui.exe entry point
 │   ├── pytopyx_gui/         # the app + bridge to the native window (appkit.pyd)

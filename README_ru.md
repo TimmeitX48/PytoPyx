@@ -221,6 +221,10 @@ pytopyx gui [app.py]           # то же из терминала
 Чтобы подписать обе программы, запишите в `PYTOPYX_SIGN` параметры сертификата для
 `signtool`, например `/sha1 ОТПЕЧАТОК`.
 
+`python exe\pack.py` упаковывает `dist\pytopyx` для релиза. GitHub Actions делает всё это
+по тегу вроде `v2.6.2`: когда он отправлен, собирает и проверяет программы, публикует
+релиз с текстом из `release_note.md` и пакет на PyPI.
+
 Флаги: `-SkipFrontend`, `-SkipRust` (взять готовый `appkit.pyd`), `-SkipPython`
 (остановиться после `appkit.pyd`), `-Smoke` (ещё и открыть настоящее окно в
 тесте).
@@ -575,7 +579,8 @@ PytoPyx/
 │   └── integration/test_embed.py            # реальная сборка exe (embed)
 ├── exe/                     # сборка PytoPyx самим собой
 │   ├── entry.py             # точка входа pytopyx.exe
-│   └── build.py             # dist\pytopyx: обе программы в одной папке
+│   ├── build.py             # dist\pytopyx: обе программы в одной папке
+│   └── pack.py              # архив и описание релиза
 ├── gui/                     # desktop GUI (self-hosting)
 │   ├── entry.py             # точка входа pytopyx-gui.exe
 │   ├── pytopyx_gui/         # приложение + bridge к нативному окну (appkit.pyd)
