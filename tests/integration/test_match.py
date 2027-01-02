@@ -352,7 +352,7 @@ def calls(m):
 
 def result(func, args) -> str:
     try:
-        return re.sub("0x[0-9A-F]+", "", repr(func(*args)) + repr(args))
+        return re.sub("0x[0-9A-Fa-f]+", "", repr(func(*args)) + repr(args))
     except NameError as exc:  # Cython has other words for it
         return type(exc).__name__
     except Exception as exc:
