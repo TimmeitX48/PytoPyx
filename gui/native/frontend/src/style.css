@@ -80,6 +80,14 @@ table { border-collapse: collapse; width: 100%; }
 td { padding: 4px 16px 4px 0; vertical-align: top; overflow-wrap: anywhere; }
 td + td { color: var(--muted); padding-right: 0; }
 
+.speed h3 { margin-top: 8px; }
+.speed > p { padding: 4px 0 4px 16px; overflow-wrap: anywhere; }
+.speed details > p { padding: 0 0 8px 16px; }
+.slow { display: grid; grid-template-columns: 40px 1fr; gap: 2px 8px; padding: 0 0 8px 16px; }
+.slow > .muted { text-align: right; }
+.slow code { background: none; border: 0; padding: 0; }
+.slow small { grid-column: 2; }
+
 .log { margin-top: auto; }
 .log-lines { height: 220px; overflow-y: auto; white-space: pre-wrap; background: var(--field); border: 1px solid var(--line); border-radius: 4px; padding: 6px 8px; }
 .log-lines .error { color: var(--bad); }

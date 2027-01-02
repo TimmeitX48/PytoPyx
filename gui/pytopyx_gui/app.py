@@ -74,6 +74,22 @@ def _open_folder(path: "str") -> None:
         subprocess.Popen(["xdg-open", path])
 
 
+def _run_program(path: str, mode: str, windowed: bool) -> None:
+    """Start the program that was built, in its own folder."""
+    folder = os.path.dirname(path)
+    if mode == "setup":
+        os.startfile(path)  # type: ignore[attr-defined]  # may ask for administrator rights
+    elif windowed:
+        subprocess.Popen([path], cwd=folder)
+    else:
+        # The console stays open until a key is pressed.  The path goes through
+        # a variable, because cmd would expand a % in it.
+        subprocess.Popen(
+            'cmd /d /v:off /c ""%PYTOPYX_PROGRAM%" & pause"', cwd=folder,
+            env={**os.environ, "PYTOPYX_PROGRAM": path},
+            creationflags=subprocess.CREATE_NEW_CONSOLE)
+
+
 def _log(level: str, text: str) -> None:
     _bridge.bridge.log(text, level)
 
@@ -282,6 +298,7 @@ class _AppState:
         self.worker: "BuildWorker | None" = None
         self.last_out: "str | None" = None
         self.modules: "list[str]" = []
+        self.speed: "dict | None" = None
         self.closed = False
         self.build: dict = {"state": "idle"}
         self.compilers: "list[dict]" = []
@@ -310,6 +327,8 @@ def _drain_worker(app: _AppState, events: "queue.Queue") -> None:
             _phase_progress(ev[1], ev[2], ev[3])
         elif kind == "modules":
             app.modules = ev[1]
+        elif kind == "speed":
+            app.speed = ev[1]
         elif kind == "compilers":
             app.compilers = ev[1]
             app.scanning = False
@@ -318,7 +337,7 @@ def _drain_worker(app: _AppState, events: "queue.Queue") -> None:
             app.last_out = ev[1]
             unchanged = bool(app.worker and app.worker.unchanged)
             app.build = {"state": "done", "out": ev[1], "unchanged": unchanged,
-                         "modules": app.modules}
+                         "modules": app.modules, "speed": app.speed}
             _push(app)
             _bridge.bridge.progress(1.0)
             _bridge.bridge.status("")
@@ -362,6 +381,7 @@ def _start_build(app: _AppState) -> None:
     app.worker = BuildWorker(kwargs, EVENT_QUEUE, previous)
     app.last_out = None
     app.modules = []
+    app.speed = None
     app.worker.start()
     app.build = {"state": "running"}
     _push(app)
@@ -472,6 +492,17 @@ def _handle(app: _AppState, ev: "dict | None") -> bool:
             _open_folder(out)
         else:
             _log("warn", tr("no_output", path=out))
+        return True
+    if typ == "run_program":
+        if app.build["state"] != "done" or app.settings.mode not in ("dir", "setup"):
+            return True
+        if not os.path.isfile(app.last_out or ""):
+            _log("warn", tr("no_program", path=app.last_out))
+            return True
+        try:
+            _run_program(app.last_out, app.settings.mode, app.settings.windowed)
+        except OSError as exc:
+            _log("error", tr("not_started", error=exc))
         return True
     if typ in ("input", "raw"):
         _console_command(app, str(ev.get("value") or ""))

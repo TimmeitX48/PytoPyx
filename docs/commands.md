@@ -94,6 +94,7 @@ python -m pytopyx input.py output.pyx --config external.json
 | `--strict` | exit with status 1 if any construct was left untyped or skipped |
 | `--quiet` | do not print the annotation summary to the console |
 | `--verbose` | also print the detailed log lines to the console |
+| `--speed` | tell which functions are calculated in C, for which types of arguments, and which lines stay in Python and why; also for `build` |
 | `--version` | print the PytoPyx version and exit (also on `build`/`embed`/`clean-temp`) |
 
 ### Console vs. detailed log
@@ -152,6 +153,7 @@ python -m pytopyx build api.py --compiler C:\w64devkit\bin\gcc.exe
 | `--exact` | ignore `float` annotations: behave as Python does even when an annotated value is really an int (see [Two modes](../README.md#two-modes)) |
 | `--obfuscate` | rename internal Python names and mask strings before Cython (see [obfuscation](obfuscation.md)) |
 | `--no-ccache` | compile again even if the same `.py` code was built before |
+| `--speed` | tell which functions are calculated in C and why others are not (`.py` only) |
 
 The `build` subcommand **auto-discovers a C compiler** on the machine:
 

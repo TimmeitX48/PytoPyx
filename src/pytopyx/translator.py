@@ -33,6 +33,7 @@ from .matching import lower_match
 from .models import Annotation
 from .optimize import eliminate_dead_stores, fold_constants, iterative_loops
 from .prover import ProvenTypes
+from .speed import read_lines
 
 
 class _DirnameFileRewriter(ast.NodeTransformer):
@@ -105,9 +106,13 @@ class Translator:
         uncondition_main_guard: bool = False,
         trust_annotations: bool = True,
         cross_module: bool = True,
+        report_speed: bool = False,
     ) -> None:
         self.trust_annotations = trust_annotations
         self.cross_module = cross_module
+        self.report_speed = report_speed
+        #: see :func:`pytopyx.speed.speed_report`.
+        self.speed: Optional[dict] = None
         self.backend = backend
         self.enable_cdef_class = enable_cdef_class
         self.inferencer = self._new_inferencer()
@@ -228,7 +233,11 @@ class Translator:
         )
         if config is not None:
             self.generator.declared = set(re.findall(r"\w+", config.render_prelude() or ""))
+        if self.report_speed:
+            self.generator.source_lines = (
+                read_lines(source) if source_text is None else source_text.splitlines())
         pyx_source = self.generator.generate(tree)
+        self.speed = self.generator.speed
         self.generator.unsupported += problems
         self.generator.warnings += problems
 

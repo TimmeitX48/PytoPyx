@@ -553,9 +553,66 @@ def test_worker_single_file_modes(tmp_path, mode):
     assert Path(done[0][1]).is_file()
     suffix = MODULE_SUFFIX if mode == "pyd" else ".pyx"
     assert Path(done[0][1]).name == "fast" + suffix
-    repeat = BuildWorker(kwargs, queue.Queue(), worker.snapshot)
+    speed = [e for e in seen if e[0] == "speed"]
+    assert speed[0][1] == {"functions": [], "others": 1}
+    again = queue.Queue()
+    repeat = BuildWorker(kwargs, again, worker.snapshot)
     repeat.run()
-    assert repeat.unchanged
+    assert repeat.unchanged and speed[0] in list(again.queue)
+
+
+def test_a_failed_speed_report_does_not_spoil_the_build(tmp_path, monkeypatch):
+    import queue
+
+    from pytopyx_gui.backend import BuildWorker
+
+    main = tmp_path / "demo.py"
+    main.write_text("print(1)")
+
+    def fail(*args, **options):
+        raise RuntimeError("no report")
+
+    monkeypatch.setattr("pytopyx.speed.speed_report", fail)
+    events = queue.Queue()
+    BuildWorker(dict(sources=[str(main)], out_dir=str(tmp_path / "out"), mode="pyx"),
+                events).run()
+    seen = list(events.queue)
+    assert seen[-1][0] == "done"
+    assert any(e[0] == "log" and "no report" in e[2] for e in seen)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows only")
+def test_run_the_built_program(tmp_path, monkeypatch):
+    from pytopyx_gui import app as gui
+
+    exe = tmp_path / "100% & more.exe"
+    exe.write_bytes(b"")
+    started, opened, logged = [], [], []
+    monkeypatch.setattr(gui.subprocess, "Popen", lambda cmd, **o: started.append((cmd, o)))
+    monkeypatch.setattr(gui.os, "startfile", opened.append)
+    monkeypatch.setattr(gui, "_log", lambda level, text: logged.append(level))
+    state = gui._AppState()
+    run = {"type": "run_program"}
+
+    gui._handle(state, run)  # nothing has been built
+    state.build, state.last_out = {"state": "done"}, str(exe)
+    state.settings.windowed = True
+    gui._handle(state, run)
+    assert started.pop() == ([str(exe)], {"cwd": str(tmp_path)})
+    state.settings.windowed = False
+    gui._handle(state, run)
+    command, options = started.pop()
+    assert str(exe) not in command and options["env"]["PYTOPYX_PROGRAM"] == str(exe)
+    state.settings.mode = "setup"
+    gui._handle(state, run)
+    assert opened == [str(exe)] and not started and not logged
+    state.settings.mode = "pyd"
+    gui._handle(state, run)
+    assert len(opened) == 1 and not started
+    state.settings.mode = "dir"
+    exe.unlink()
+    gui._handle(state, run)
+    assert logged == ["warn"]
 
 
 @pytest.mark.parametrize("fields", [
@@ -608,10 +665,14 @@ def test_window_texts_exist_in_both_languages():
     """Every ``$t("key")`` on the page is defined with two texts."""
     import re
 
+    from pytopyx.speed import _KIND_TEXT, WHY
+
     src = REPO / "gui" / "native" / "frontend" / "src"
     table = (src / "texts.js").read_text(encoding="utf-8")
     defined = set(re.findall(r"^  (\w+): \[", table, re.M))
     used = {"mode_" + m for m in ("dir", "setup", "pyd", "pyx", "obfuscate")}
+    used |= {"speed_c", "speed_partly", "speed_python"}
+    used |= {"kind_" + k for k in _KIND_TEXT} | {"why_" + w for w in WHY}
     used.update({"obf_basic", "obf_strings", "obf_full", "obf_start", "start", "main", "obf_source"})
     for page in [*src.glob("*.svelte"), src / "files.js"]:
         used |= set(re.findall(r"""\bt\("(\w+)"[,)]""", page.read_text(encoding="utf-8")))

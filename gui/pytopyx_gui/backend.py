@@ -104,6 +104,7 @@ class BuildWorker(threading.Thread):
         ("progress", fraction),
         ("phase", phase, i, n),
         ("modules", names),
+        ("speed", report),
         ("done", out_path)   |   ("error", message)
     """
 
@@ -120,6 +121,7 @@ class BuildWorker(threading.Thread):
                 self._inputs.append(kwargs[key])
         self._before = None
         self._modules: "list[str]" = []
+        self._speed: "dict | None" = None
         self._events = events
         self._cancelled = threading.Event()
 
@@ -154,6 +156,7 @@ class BuildWorker(threading.Thread):
                     self.snapshot = previous
                     self.unchanged = True
                     self._emit(("modules", previous["modules"]))
+                    self._emit(("speed", previous["speed"]))
                     self._emit(("done", previous["out"]))
                     return
             if self._config.get("cache", True) and self._config.get("mode") in ("pyx", "pyd"):
@@ -175,7 +178,7 @@ class BuildWorker(threading.Thread):
             if after == self._before and result is not None:
                 self.snapshot = dict(config=self._config, paths=self._inputs + outputs,
                                      files={**after, **result}, out=str(out_path),
-                                     modules=self._modules)
+                                     modules=self._modules, speed=self._speed)
         self._emit(("done", str(out_path)))
 
     def _build(self) -> None:
@@ -194,7 +197,7 @@ class BuildWorker(threading.Thread):
                 **self._kwargs["options"]))
             return
         if mode == "pyx":
-            self._run_simple(lambda: self._translate(exact))
+            self._run_simple(lambda: self._translate(exact), exact)
             return
         self._emit(("status", tr("find_compiler")))
         try:
@@ -213,7 +216,7 @@ class BuildWorker(threading.Thread):
             self._emit(("phase", "compile", None, None))
             self._run_simple(lambda: build_pyd(
                 self._main_file(), self._kwargs["out_dir"], compiler,
-                exact=exact, obfuscate=self._kwargs.get("obfuscate", False)))
+                exact=exact, obfuscate=self._kwargs.get("obfuscate", False)), exact)
             return
         cap = _Capture(self._emit)
         try:
@@ -253,8 +256,21 @@ class BuildWorker(threading.Thread):
         Translator(trust_annotations=not exact).translate(source, dest)
         return dest
 
-    def _run_simple(self, job) -> None:
-        """Run a short single-step *job* and report its result."""
+    def _report_speed(self, exact: bool) -> None:
+        """Which functions run in C; a failure must not spoil the build."""
+        from pytopyx.speed import speed_report
+
+        try:
+            self._speed = speed_report(
+                self._main_file(), exact=exact, cross_module=self._config["mode"] == "pyx")
+        except Exception as exc:
+            self._emit(("log", "warn", tr("no_speed", error=exc)))
+        else:
+            self._emit(("speed", self._speed))
+
+    def _run_simple(self, job, exact: "bool | None" = None) -> None:
+        """Run a short single-step *job* and report its result, with the speed
+        of the functions if *exact* tells how they were translated."""
         cap = _Capture(self._emit)
         try:
             with contextlib.redirect_stdout(cap), contextlib.redirect_stderr(cap):
@@ -265,6 +281,8 @@ class BuildWorker(threading.Thread):
             self._emit(("error", str(exc)))
             return
         cap.flush()
+        if exact is not None:
+            self._report_speed(exact)
         self._finish(out_path)
 
 

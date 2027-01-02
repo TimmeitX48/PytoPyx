@@ -56,6 +56,7 @@ _TRANSLATE_IMPL = (
     "libm.py",
     "matching.py",
     "boxing.py",
+    "speed.py",
     "cythonsafe.py",
     "generator.py",
     "string_obfuscation/xor.py",

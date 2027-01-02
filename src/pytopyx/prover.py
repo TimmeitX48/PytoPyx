@@ -542,6 +542,8 @@ class FunctionFacts:
         #: what is reported about each name of ``kinds``.
         self.infos: Dict[str, TypeInfo] = {}
         self.intervals: Dict[str, Tuple[int, int]] = {}
+        #: ints that stay Python objects, having no known bounds.
+        self.ints: Set[str] = set()
         #: upper bound of the dimensions of an array, if known.
         self.lengths: Dict[str, int] = {}
         #: names that do not mean the module-level/builtin one here.
@@ -1212,6 +1214,7 @@ class _FunctionProver:
 
         # Source order, so that the output is reproducible.
         facts.kinds = {n: k for n, k in self.env.items() if n in typed}
+        facts.ints = {n for n, k in self.env.items() if k == "int"}
         facts.typed_args = {
             a.arg: "double" for a in _args_of(self.node) if a.arg in typed_params and a.arg in typed
         }

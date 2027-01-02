@@ -38,6 +38,7 @@ from .prover import (
 
 from .sequences import OTHER_ITEM
 from .sequences import SUPPORT as ITEM_SUPPORT
+from .speed import measure
 from .string_obfuscation.xor import decoded_names
 
 #: Compiler directives every generated module starts with.
@@ -124,6 +125,9 @@ class PyxGenerator:
         # .pxd interface files needed for cross-module cimport: alias -> content.
         self.pxds: Dict[str, str] = {}
         self._decls: List[str] = []
+        #: lines of the source if :mod:`pytopyx.speed` is to report about it.
+        self.source_lines: Optional[List[str]] = None
+        self.speed: Optional[dict] = None
 
     def _log(self, msg: str) -> None:
         if self.logger is not None:
@@ -154,6 +158,8 @@ class PyxGenerator:
         own_ord = self._binds(tree, "ord")
         boxer = Boxer(self.types)
         tree = boxer.visit(tree)
+        if self.source_lines is not None:
+            self.speed = measure(tree, boxer, self.source_lines)
         if own_ord:
             boxer.ords.clear()
         for call in boxer.ords:  # now that nothing asks for its type any more

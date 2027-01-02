@@ -1,6 +1,7 @@
 <script>
   import { afterUpdate } from "svelte";
   import { cfg, env, build, progress, phase, lines, t, send, set, setList } from "./bridge.js";
+  import Speed from "./Speed.svelte";
   import { outputFiles, target, base } from "./files.js";
 
   let log;
@@ -47,6 +48,9 @@
       <h2 class="ok">{$build.unchanged ? $t("unchanged") : $t("done")}</h2>
       <p class="selectable">{$build.out}</p>
       <div class="buttons">
+        {#if $cfg.mode === "dir" || $cfg.mode === "setup"}
+          <button on:click={() => send({ type: "run_program" })}>{$t("run_program")}</button>
+        {/if}
         <button on:click={() => send({ type: "open_output" })}>{$t("open_folder")}</button>
       </div>
       {#if $cfg.mode === "dir"}
@@ -61,6 +65,9 @@
         <tr><td>{name}</td><td>{note}</td></tr>
       {/each}
     </table>
+    {#if $build.state === "done" && $build.speed}
+      <Speed report={$build.speed} />
+    {/if}
     {#if $build.state === "done" && $build.modules?.length}
       <details>
         <summary>{$t("modules", { count: $build.modules.length })}</summary>

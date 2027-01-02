@@ -28,11 +28,13 @@ from .compilers import (
     discover_compilers,
     find_compiler,
     module_stem,
+    source_kind,
 )
 from .config import Config, ConfigError
 from .compilers.toolkit import _STALE_WORK_AGE_DAYS, clean_cache, cleanup_temp_dirs
 from . import libsdl
 from .loggers import setup_logger
+from .speed import as_text, speed_report
 from .translator import Translator
 from ._version import __version__
 
@@ -43,6 +45,13 @@ def _add_version(parser: argparse.ArgumentParser) -> None:
         action="version",
         version=f"%(prog)s {__version__}",
         help="show the PytoPyx version and exit",
+    )
+
+
+def _add_speed(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--speed", action="store_true",
+        help="tell which functions are calculated in C and why others are not",
     )
 
 
@@ -111,6 +120,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="also print the detailed log lines to the console",
     )
+    _add_speed(parser)
     parser.add_argument(
         "--exact",
         action="store_true",
@@ -160,6 +170,7 @@ def build_cmd_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="compile again even if the same code was built before",
     )
+    _add_speed(parser)
     return parser
 
 
@@ -224,6 +235,8 @@ def _cmd_build(argv: "list[str]") -> int:
         return 1
 
     print(f"PytoPyx build: built {out}")
+    if args.speed and source_kind(Path(args.source)) == "py":
+        print(as_text(speed_report(args.source, exact=args.exact)))
     return 0
 
 
@@ -815,6 +828,7 @@ def main(argv: "list[str] | None" = None) -> int:
         logger=logger,
         enable_cdef_class=not args.no_cdef_class,
         trust_annotations=not args.exact,
+        report_speed=args.speed,
     )
     try:
         annotations = translator.translate(
@@ -850,6 +864,9 @@ def main(argv: "list[str] | None" = None) -> int:
             print(f"  detailed log: {log_path}")
         elif not args.quiet:
             print("  detailed log was suppressed (--no-log or --quiet)")
+
+    if args.speed:
+        print(as_text(translator.speed))
 
     if args.strict and translator.warnings:
         print(f"strict: {len(translator.warnings)} untyped/skipped construct(s)", file=sys.stderr)

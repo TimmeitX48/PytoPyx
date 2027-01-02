@@ -42,6 +42,8 @@ print(words.__file__)  # ends with .pyd or .so
 print(words.count_words("The quick brown fox"))
 ```
 
+Add `--speed` to see which functions run in C, which lines stay in Python and why.
+
 After changing `words.py`, build it again. Delete the compiled module to go back to plain Python.
 
 ## Convert Python to Cython

@@ -68,6 +68,17 @@ call in milliseconds. "By hand" is Cython typed by a person.
 Python here runs the same loops without numpy's vectorized functions. Code that mostly
 works with objects and dictionaries or calls libraries gains little or nothing.
 
+To see which functions of your own module run in C, add `--speed`:
+
+```text
+> pytopyx example.py --speed
+Speed:
+  crc32         in C for data: bytes
+  count_primes  in Python
+      line 14: while d * d <= n:
+          d is an int without known bounds
+```
+
 Measured on a Ryzen 5 5500 with Windows, Python 3.12 and gcc. The benchmark also checks
 that PytoPyx returns exactly what Python does. To repeat it, run `python tooling/bench.py`
 from the repository (needs numpy and a C compiler).
@@ -182,7 +193,8 @@ program's main `.py` file, or drop it on the window, and pick what to build:
 | Cython source (.pyx) | a source file to edit by hand |
 
 The right side lists the files the build will create, then shows its progress
-and the result. The C compiler is found automatically; when there is none, the
+and the result. **Run** starts the finished program or installer. For a `.pyd` or `.pyx`
+a list tells which functions run in C and which lines stay in Python, and why. The C compiler is found automatically; when there is none, the
 window links to w64devkit. The interface is in
 Russian or English, switched at the bottom of the window.
 
@@ -515,6 +527,9 @@ PytoPyx/
 │   ├── models.py          # TypeInfo / FunctionInfo / Annotation dataclasses
 │   ├── prover.py          # AST pass 1: ProvenTypes (which names may be C types)
 │   ├── arrays.py          # second function bodies for numpy array arguments
+│   ├── sequences.py       # the same for bytes and lists of floats
+│   ├── matching.py        # translates match to if/elif
+│   ├── speed.py           # report: which functions run in C and why others do not
 │   ├── dense.py           # bodies without index checks for contiguous arrays
 │   ├── libm.py            # math functions called in C
 │   ├── boxing.py          # keeps Python semantics where C arithmetic differs
