@@ -109,6 +109,8 @@ def inputs(benchmarks) -> "dict[str, dict[str, tuple]]":
             "smoothing": (u,),
             "frobenius_norm": (m,),
             "count_words": ("The quick, brown fox jumps over 7 lazy dogs. " * 4000,),
+            "crc32": (bytes(range(256)) * 100,),
+            "list_dot": (u.tolist(), v.tolist()),
         },
     }
 
