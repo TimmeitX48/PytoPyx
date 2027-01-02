@@ -30,6 +30,13 @@ function Step([string]$msg) {
     Write-Host "`n=== $msg ===" -ForegroundColor Cyan
 }
 
+# A running program locks its files, and closing it could break a build.
+$Programs = Join-Path $PytoPyx "dist\pytopyx\*"
+if (-not $SkipPython -and (Get-Process pytopyx, pytopyx-gui -ErrorAction SilentlyContinue |
+        Where-Object Path -like $Programs)) {
+    throw "PytoPyx from dist\pytopyx is running, close it first"
+}
+
 # --- 1. Frontend (Svelte -> static) -----------------------------------------
 if (-not $SkipFrontend) {
     Step "npm run build (frontend)"
@@ -78,12 +85,6 @@ if ($SkipPython) { return }
 
 # --- 3. Both programs -> dist\pytopyx ------------------------------------------
 Step "python exe\build.py"
-# A running window locks its files -> close it first.
-$procs = Get-Process pytopyx-gui -ErrorAction SilentlyContinue
-if ($procs) {
-    $procs | Stop-Process -Force
-    Write-Host "killed running pytopyx-gui"
-}
 Push-Location $PytoPyx
 try {
     & $Python exe\build.py
