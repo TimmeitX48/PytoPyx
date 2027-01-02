@@ -59,7 +59,9 @@ call in milliseconds. "By hand" is Cython typed by a person.
 | Moving 100,000 particles | 78.3 | 0.19 | 0.20 | 410x |
 | Dot product, 200,000 elements | 38.9 | 0.17 | – | 226x |
 | Moving average, 200,000 elements | 123.7 | 1.18 | – | 105x |
+| CRC32 bit by bit, 25,600 bytes | 18.5 | 0.20 | – | 91x |
 | Car model, one number at a time | 22.0 | 1.58 | 1.58 | 14x |
+| Dot product of two lists, 200,000 elements | 8.7 | 0.63 | – | 14x |
 | Counting words, 176,000 characters | 8.4 | 0.84 | – | 10x |
 | A* search with `heapq` | 16.7 | 4.41 | 3.12 | 3.8x |
 
@@ -324,7 +326,7 @@ if type(data) is bytes:
 * A list is checked on entry by its first element, every other element when it is read.
   If one is not a `float`, the function starts over in the ordinary body. So there is
   such a body only if the function changes nothing outside before that.
-* Sums and dot products of lists of floats run 20 to 40 times faster. Lists of ints use
+* Sums and dot products of lists of floats run 10 to 35 times faster. Lists of ints use
   the ordinary body.
 
 ### Characters of strings

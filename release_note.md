@@ -1,34 +1,30 @@
-# PytoPyx 2.6.0
+# PytoPyx 2.6.1
 
-Functions that go through a string character by character now run in C. This release also fixes several cases where a compiled module behaved differently from Python, and makes the translator and obfuscated programs faster.
+Checksums, hashes and sums over lists of floats now run in C. This release also fixes a wrong result on Windows, `match` statements that did not compile and the loss of a library when its upgrade failed.
 
 ## Faster
 
-- **Strings.** A character is a number in C, so comparisons, `in "abc"`, `ord()` and methods like `isalpha()` and `isdigit()` no longer create Python strings. Loops that mostly do this run 10 to 60 times faster than Python. The type is found automatically, no annotations are needed.
-- An index that a function changes, like `pos += 1` in a parser, is typed as well.
-- Numbers defined once in a module and tuples from a `heapq` queue are typed in functions that work with numpy arrays.
-- Translation and obfuscated strings are faster.
+- **Integers with known bounds.** Bit operations and remainders such as `& 0xffffffff` and `% 65521` tell how large a number can get, so the calculation stays in C. Checksums, hashes and random number generators run 50 to 200 times faster than Python.
+- **`bytes` in arguments.** An element of `bytes` is a number in C.
+- **Lists of floats in arguments.** Sums and dot products run 10 to 35 times faster. If an element is not a `float`, the function starts over in the ordinary code, so the result is the same as in Python.
 
-The [README](https://github.com/TimmeitX48/PytoPyx#speed) has a table that compares Python, PytoPyx and Cython typed by hand.
+No annotations are needed. The [README](https://github.com/TimmeitX48/PytoPyx#speed) has the measurements.
 
 ## Fixed
 
-- `"%5s" % (x,)` padded the text on the wrong side in compiled code.
-- The translator failed on some loops with `:=`.
-- `ord()` of a string with more than one character raised `ValueError` instead of `TypeError`.
-- `sizeof` from `ctypes` returned the size of a pointer in compiled code.
-- `embed` deleted every `.exe` in the output folder. Now it deletes only the programs its previous build made, and only after a successful build.
-- `def f[T](x: T)` and `def f(a=K, K=K)` compile.
-- `pytopyx install` respects the Python versions a package supports, picks the newest version and installs only the package from a source archive, without its tests and docs.
-
-## Linux and macOS
-
-`pytopyx build` now makes extension modules (`.so`) with gcc or clang. Building `.exe` files and installers still needs Windows.
+- On Windows `ord(c) * 100000` and similar products gave a wrong number in compiled code.
+- Cython failed on some `match` statements. They are now translated to `if` and `elif`.
+- A failed upgrade of a library in `pytopyx install` deleted the installed version. Now it stays in place.
+- `pytopyx install` evaluates the conditions of dependencies as PEP 508 defines them and skips versions withdrawn from PyPI.
+- `pytopyx a.py -o a.pyx` started the obfuscation instead of the translation.
+- A missing file or a syntax error is reported in one line, without a traceback.
+- Reading a variable after `del` gives an explanation instead of Cython's message.
+- `"a" + "b"` as the first statement of a function no longer becomes its docstring.
+- Programs built with `--assets-mode extract` delete the extracted files when they end.
 
 ## Other changes
 
-- New demos: Vortex (particles), Lunar Silk (cloth) and Afterglow (ray tracing).
-- The command reference and the obfuscation guide moved from the README to `docs`.
+- The build cache is cleaned once a day and kept below 1 GB. `pytopyx clean-cache` deletes it.
 
 ## Install
 
@@ -36,12 +32,12 @@ The [README](https://github.com/TimmeitX48/PytoPyx#speed) has a table that compa
 pip install --upgrade pytopyx
 ```
 
-Or download `pytopyx-2.6.0-win64.zip` for Windows x64 and extract the whole archive. It contains the window (`pytopyx-gui.exe`) and the command line (`pytopyx.exe`), Python is included. Building a `.pyd` or `.exe` needs [w64devkit](https://github.com/skeeto/w64devkit/releases/latest) or Visual Studio Build Tools with C++.
+Or download `pytopyx-2.6.1-win64.zip` for Windows x64 and extract the whole archive. It contains the window (`pytopyx-gui.exe`) and the command line (`pytopyx.exe`), Python is included. Building a `.pyd` or `.exe` needs [w64devkit](https://github.com/skeeto/w64devkit/releases/latest) or Visual Studio Build Tools with C++.
 
 The programs are not signed, so Windows SmartScreen may show a warning. SHA-256 of the archive:
 
 ```text
-eff55dc554c55ec00a93fee200fa00b82b030ab45fbc847af64e609363b7d345
+2fe21bb5dfef75f1d94634ef59cb68340de278bbd34ae4dc9e2201c3de0753c5
 ```
 
 [User guide](https://timmeitx48.github.io/) · [Руководство на русском](https://timmeitx48.github.io/ru/)
